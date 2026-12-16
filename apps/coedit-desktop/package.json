@@ -18,7 +18,7 @@
     "dist:mac": "electron-builder --mac",
     "postdist:mac": "node ./scripts/prepare_bundle.mjs clean",
     "predist:win": "node ./scripts/prepare_bundle.mjs prepare",
-    "dist:win": "electron-builder --win",
+    "dist:win": "electron-builder --win --x64",
     "postdist:win": "node ./scripts/prepare_bundle.mjs clean",
     "predist:linux": "node ./scripts/prepare_bundle.mjs prepare",
     "dist:linux": "electron-builder --linux",

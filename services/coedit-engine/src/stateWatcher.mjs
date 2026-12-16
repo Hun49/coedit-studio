@@ -128,6 +128,8 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
       const parts = clean.split("/").filter(Boolean);
       const slug = parts[0];
       if (!slug || slug.startsWith(".")) return;
+      // Ignore bare directory creation/touch events for projects/<slug> itself (e.g., Linux inotify on mkdir).
+      if (parts.length < 2 && existsSync(path.join(projectsDir, slug))) return;
       const area = parts[1] || "state";
       const base = parts[parts.length - 1] || "";
       if (

@@ -472,9 +472,6 @@ def send_hotkey(app_name: str, keys: list[str], workflow_id: str = "") -> dict[s
                 return {"ok": False, "error": "hotkey_failed", "message": str(exc)}
 
         if is_macos():
-            if not shutil.which("osascript"):
-                return {"ok": False, "error": "osascript_not_found"}
-            safe_app = _applescript_escape(app_name)
             mods = []
             main_key = cleaned_keys[-1]
             for k in cleaned_keys[:-1]:
@@ -489,6 +486,9 @@ def send_hotkey(app_name: str, keys: list[str], workflow_id: str = "") -> dict[s
                     mods.append("shift down")
                 else:
                     return {"ok": False, "error": "unsupported_modifier", "modifier": k}
+            if not shutil.which("osascript"):
+                return {"ok": False, "error": "osascript_not_found"}
+            safe_app = _applescript_escape(app_name)
             using = f" using {{{', '.join(mods)}}}" if mods else ""
             low_main = main_key.lower()
             if low_main in _MACOS_KEYCODES:

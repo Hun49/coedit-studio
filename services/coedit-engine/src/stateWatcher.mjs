@@ -23,6 +23,15 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
   mkdirSync(coeditDir, { recursive: true });
   mkdirSync(projectsDir, { recursive: true });
 
+  const knownProjectDirs = new Set();
+  try {
+    for (const ent of readdirSync(projectsDir, { withFileTypes: true })) {
+      if (ent.isDirectory() && !ent.name.startsWith(".")) {
+        knownProjectDirs.add(ent.name);
+      }
+    }
+  } catch {}
+
   const attachSingle = (targetDir, cb) => {
     if (watchers.has(targetDir) || !existsSync(targetDir)) return;
     try {
@@ -38,26 +47,46 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
   };
 
   const watchProjectsTreeFallback = (handler) => {
+    let initialScanDone = false;
+    const scanDirEntries = (dir, prefix) => {
+      try {
+        for (const ent of readdirSync(dir, { withFileTypes: true })) {
+          if (!ent.isDirectory()) {
+            handler("rename", `${prefix}/${ent.name}`);
+          }
+        }
+      } catch {}
+    };
+
+    const attachBucket = (slug, projDir, bucket) => {
+      const bDir = path.join(projDir, bucket);
+      if (!existsSync(bDir)) return;
+      const isNew = !watchers.has(bDir);
+      attachSingle(bDir, (ev, fname) => {
+        handler(ev, fname ? `${slug}/${bucket}/${fname}` : `${slug}/${bucket}`);
+      });
+      if (isNew && initialScanDone) {
+        scanDirEntries(bDir, `${slug}/${bucket}`);
+      }
+    };
+
     const syncBucketsForProject = (slug) => {
       if (!slug || slug.startsWith(".")) return;
       const projDir = path.join(projectsDir, slug);
       if (!existsSync(projDir)) return;
+      const isNewProj = !watchers.has(projDir);
       attachSingle(projDir, (ev, fname) => {
         const clean = String(fname || "");
         if (WATCHED_PROJECT_BUCKETS.has(clean)) {
-          attachSingle(path.join(projDir, clean), (bEv, bFile) => {
-            handler(bEv, bFile ? `${slug}/${clean}/${bFile}` : `${slug}/${clean}`);
-          });
+          attachBucket(slug, projDir, clean);
         }
         handler(ev, clean ? `${slug}/${clean}` : slug);
       });
+      if (isNewProj && initialScanDone) {
+        scanDirEntries(projDir, slug);
+      }
       for (const bucket of WATCHED_PROJECT_BUCKETS) {
-        const bDir = path.join(projDir, bucket);
-        if (existsSync(bDir)) {
-          attachSingle(bDir, (ev, fname) => {
-            handler(ev, fname ? `${slug}/${bucket}/${fname}` : `${slug}/${bucket}`);
-          });
-        }
+        attachBucket(slug, projDir, bucket);
       }
     };
 
@@ -73,7 +102,7 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
 
     attachSingle(projectsDir, (ev, fname) => {
       const name = String(fname || "");
-      if (name && !name.startsWith(".")) {
+      if (name && !name.startsWith(".") && existsSync(path.join(projectsDir, name))) {
         syncBucketsForProject(name);
       } else {
         rescanProjects();
@@ -81,6 +110,7 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
       handler(ev, fname);
     });
     rescanProjects();
+    initialScanDone = true;
   };
 
   const safeWatch = (dir, handler, { isProjectsRoot = false } = {}) => {
@@ -128,8 +158,19 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
       const parts = clean.split("/").filter(Boolean);
       const slug = parts[0];
       if (!slug || slug.startsWith(".")) return;
-      // Ignore bare directory creation/touch events for projects/<slug> itself (e.g., Linux inotify on mkdir).
-      if (parts.length < 2 && existsSync(path.join(projectsDir, slug))) return;
+      const slugDir = path.join(projectsDir, slug);
+      if (parts.length < 2) {
+        if (existsSync(slugDir)) {
+          knownProjectDirs.add(slug);
+          return;
+        }
+        if (!knownProjectDirs.has(slug)) {
+          return;
+        }
+        knownProjectDirs.delete(slug);
+      } else {
+        knownProjectDirs.add(slug);
+      }
       const area = parts[1] || "state";
       const base = parts[parts.length - 1] || "";
       if (

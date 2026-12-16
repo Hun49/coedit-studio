@@ -1511,10 +1511,18 @@ test("Audit #3 Reliability: WebSocket error listener, duplicate batch upload res
     // 2. Non-recursive Linux fallback watcher observes new project subdirectories and outputs/
     const linuxOut = path.join(tmpRoot, "projects", "linux-fallback", "outputs");
     mkdirSync(linuxOut, { recursive: true });
-    await new Promise((r) => setTimeout(r, 140));
+    await new Promise((r) => setTimeout(r, 220));
     writeFileSync(path.join(linuxOut, "render.mp4"), "video-data");
     writeFileSync(path.join(tmpRoot, ".coedit", "consent.json"), JSON.stringify({ grants: {} }));
-    await new Promise((r) => setTimeout(r, 260));
+    for (let i = 0; i < 25; i++) {
+      if (
+        seenFallback.some((e) => e.ev === "project.updated" && e.d?.slug === "linux-fallback") &&
+        seenFallback.some((e) => e.ev === "consent.updated")
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
     assert.ok(seenFallback.some((e) => e.ev === "project.updated" && e.d?.slug === "linux-fallback"));
     assert.ok(seenFallback.some((e) => e.ev === "consent.updated"));
 

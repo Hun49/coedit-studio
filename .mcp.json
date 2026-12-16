@@ -1,0 +1,40 @@
+{
+  "mcpServers": {
+    "coedit-bootstrap": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_bootstrap"]
+    },
+    "coedit-media": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_media"]
+    },
+    "coedit-vision": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_vision"]
+    },
+    "coedit-blender": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_blender"]
+    },
+    "coedit-capcut": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_capcut"]
+    },
+    "coedit-adobe": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_adobe"]
+    },
+    "coedit-resolve": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_resolve"]
+    },
+    "coedit-pc-control": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_pc_control"]
+    },
+    "coedit-genai": {
+      "command": "node",
+      "args": ["scripts/run_mcp.mjs", "coedit_genai"]
+    }
+  }
+}

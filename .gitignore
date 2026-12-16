@@ -1,0 +1,31 @@
+# Dependencies & environments
+node_modules/
+dist/
+release/
+releases/
+.bundle/
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Local machine state & user consent
+.coedit/
+.env
+.env.*
+!.env.example
+
+# User project scratch & working renders (keep empty folder tracked)
+projects/*
+!projects/.gitkeep
+
+# Local machine-generated custom app MCP bridges (user can export/commit explicitly)
+mcp-servers/custom/*
+!mcp-servers/custom/.gitkeep
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="CoEdit is a plain-language desktop creative studio. Describe what you want to make, approve a mid-way preview, and get verified video, images, audio and 3D files."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="CoEdit — Describe it. CoEdit makes it." />
+    <meta
+      property="og:description"
+      content="Plain-language desktop creative studio for macOS, Windows & Linux. Brief CoEdit naturally, approve mid-way previews, and deliver QA-checked media."
+    />
+    <meta property="og:image" content="./assets/screens/app-home-dark.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="CoEdit — Describe it. CoEdit makes it." />
+    <meta
+      name="twitter:description"
+      content="Plain-language desktop creative studio. Direct video, images, audio & 3D locally with verified QA."
+    />
+    <meta name="twitter:image" content="./assets/screens/app-home-dark.png" />
+    <meta name="theme-color" content="#101011" />
+    <title>CoEdit — Describe it. CoEdit makes it.</title>
+    <link rel="icon" href="./assets/logo-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="page-home">
+    <header class="site-bar">
+      <a class="brand" href="./index.html" aria-label="CoEdit home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="30 24 74 80" focusable="false">
+            <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="currentColor" />
+            <path d="M74 52L98 64L74 76V52Z" fill="currentColor" />
+          </svg>
+        </span>
+        <span class="brand-word">CoEdit</span>
+      </a>
+      <a class="site-cta" href="./downloads.html">Download</a>
+    </header>
+
+    <main>
+      <!-- HERO -->
+      <section class="hero">
+        <div class="hero-inner wrap">
+          <div class="hero-copy">
+            <h1 class="hero-title">
+              <span>You describe it.</span>
+              <span class="hero-title-soft">CoEdit makes it.</span>
+            </h1>
+            <p class="hero-lede">
+              CoEdit is a creative studio for people who would rather say what they want than learn six tools. Describe
+              the result in plain words, drop in your footage or references, and watch it direct the work, show a real
+              preview, check its own frames and audio, and hand over files you can actually use.
+            </p>
+            <div class="hero-actions">
+              <a class="btn btn-light" href="./downloads.html">Get CoEdit</a>
+              <a class="btn btn-ghost-dark" href="#how">See how it works</a>
+            </div>
+          </div>
+
+          <div class="hero-stage">
+            <div class="window-frame">
+              <div class="window-top">
+                <span class="window-title">CoEdit Studio</span>
+                <div class="theme-switch" role="group" aria-label="Preview theme">
+                  <button type="button" class="theme-pill is-active" data-hero-theme="dark" aria-pressed="true">Dark</button>
+                  <button type="button" class="theme-pill" data-hero-theme="light" aria-pressed="false">Light</button>
+                </div>
+              </div>
+              <img
+                id="heroShotImg"
+                class="window-shot"
+                src="./assets/screens/app-home-dark.png"
+                width="1800"
+                height="1101"
+                alt="CoEdit Studio home screen showing the letter logo above the debossed COEDIT wordmark and prompt composer."
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- WHAT IT IS -->
+      <section class="section intro" id="what">
+        <div class="wrap">
+          <div class="intro-grid">
+            <div class="intro-lead">
+              <h2 class="display">A studio that listens before it makes.</h2>
+            </div>
+            <div class="intro-body">
+              <p class="lede">
+                Most tools make you become the editor, the motion designer, the colorist and the QA department at once.
+                CoEdit works the other way around: you stay the director.
+              </p>
+              <p>
+                It asks a few plain questions, checks which creative apps are actually ready on your computer, then
+                coordinates the work in your project folder. When it reaches a fork in the road, it pauses for your
+                preview approval before spending time on a final render.
+              </p>
+              <div class="truths">
+                <div class="truth">
+                  <span class="truth-k">No jargon.</span>
+                  <span class="truth-v">Say “make a moody 15-second reel with bold captions” — that is a complete brief.</span>
+                </div>
+                <div class="truth">
+                  <span class="truth-k">No blind hand-off.</span>
+                  <span class="truth-v">You see working steps, real previews and a clear status before delivery.</span>
+                </div>
+                <div class="truth">
+                  <span class="truth-k">No mystery files.</span>
+                  <span class="truth-v">Every project keeps its inputs, previews, outputs and QA record on your machine.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- HOW IT WORKS -->
+      <section class="section band" id="how">
+        <div class="wrap">
+          <div class="section-head">
+            <div>
+              <h2 class="display">From a sentence to files you can post.</h2>
+            </div>
+            <p class="section-side">
+              Four steps. You only make two decisions: what you want, and whether the preview is right.
+            </p>
+          </div>
+
+          <ol class="steps">
+            <li class="step">
+              <span class="step-num">01</span>
+              <div>
+                <h3>Tell it what you are making</h3>
+                <p>
+                  Type it or drop clips, images, audio and references straight into the chat canvas. CoEdit asks only the
+                  few questions it needs, in everyday language.
+                </p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">02</span>
+              <div>
+                <h3>Watch the work happen</h3>
+                <p>
+                  The studio shows the live steps and tools it is using — media checks, app bridges, design passes,
+                  subagents — while leaving the conversation responsive. You can steer mid-work.
+                </p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">03</span>
+              <div>
+                <h3>Approve the preview</h3>
+                <p>
+                  Before any heavy render, CoEdit shows the creative brief and a real mid-way preview. Ask for changes,
+                  or approve it and let it finish the cut.
+                </p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-num">04</span>
+              <div>
+                <h3>Get checked files</h3>
+                <p>
+                  CoEdit checks frames, aspect ratios, audio loudness and safe zones itself, then delivers the final
+                  files with a QA record alongside them.
+                </p>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- CAPABILITIES -->
+      <section class="section capabilities" id="capabilities">
+        <div class="wrap">
+          <div class="section-head dark-head">
+            <div>
+              <h2 class="display">One studio for many kinds of making.</h2>
+            </div>
+            <p class="section-side">
+              Use only what the project needs. CoEdit checks what is installed first, and never pretends a missing app
+              is ready.
+            </p>
+          </div>
+
+          <div class="cap-grid">
+            <article class="cap cap-wide">
+              <div class="cap-top">
+                <span class="cap-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2" /><path d="M16 10l5-3v10l-5-3" /></svg>
+                </span>
+                <h3>Video &amp; short-form</h3>
+              </div>
+              <p>
+                Beat-synced edits, 9:16 reframing, bold captions, silence trimming, timelines and platform-ready exports
+                for Reels, TikToks, Shorts and longer cuts.
+              </p>
+              <ul class="cap-list">
+                <li>FFmpeg cutting &amp; reframing</li>
+                <li>Offline captions</li>
+                <li>FCPXML / OTIO timelines</li>
+              </ul>
+            </article>
+
+            <article class="cap">
+              <div class="cap-top">
+                <span class="cap-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M4 17l5-5 4 4 3-3 4 4" /></svg>
+                </span>
+                <h3>Images &amp; design</h3>
+              </div>
+              <p>Posters, thumbnails, launch covers, social sets, slides and clean SVG assets — with a consistent visual system.</p>
+            </article>
+
+            <article class="cap">
+              <div class="cap-top">
+                <span class="cap-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="17.5" cy="16" r="2.5" /></svg>
+                </span>
+                <h3>Audio &amp; voice</h3>
+              </div>
+              <p>Clean mixes, dialogue-safe ducking, loudness checks and narration voiceover when you want it.</p>
+            </article>
+
+            <article class="cap">
+              <div class="cap-top">
+                <span class="cap-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" /><path d="M4 7.5l8 4.5 8-4.5" /><path d="M12 12v9" /></svg>
+                </span>
+                <h3>Motion &amp; 3D</h3>
+              </div>
+              <p>HTML/Remotion launch motion, 60fps stickman scenes and Blender product shots with real camera moves.</p>
+            </article>
+
+            <article class="cap">
+              <div class="cap-top">
+                <span class="cap-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path d="M13 9l3 3-3 3" /></svg>
+                </span>
+                <h3>Your installed apps</h3>
+              </div>
+              <p>CapCut drafts, Adobe ExtendScript, DaVinci Resolve timelines, Blender and browser workflows — with a permission gate for each app.</p>
+            </article>
+
+            <article class="cap cap-wide cap-check">
+              <div class="cap-top">
+                <span class="cap-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M8.2 12.4l2.6 2.6 5-5.4" /></svg>
+                </span>
+                <h3>Checks its own work</h3>
+              </div>
+              <p>
+                Frame grids, black/freeze detection, silence and loudness checks, aspect ratios and safe-zone overlays.
+                Deliverables are marked verified only when the files are really there.
+              </p>
+              <ul class="cap-list">
+                <li>Video QC</li>
+                <li>Image metrics</li>
+                <li>Audio QC</li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- SHOWCASE -->
+      <section class="section showcase" id="inside">
+        <div class="wrap">
+          <div class="section-head showcase-head">
+            <div>
+              <h2 class="display">A quiet workspace for loud ideas.</h2>
+            </div>
+            <div class="showcase-controls">
+              <p class="section-side">
+                Monochrome by default. Status carries the color. Dark and light themes, keyboard-first, built for long
+                sessions.
+              </p>
+              <div class="theme-switch theme-switch-paper" role="group" aria-label="Showcase theme">
+                <button type="button" class="theme-pill is-active" data-showcase-theme="dark" aria-pressed="true">Dark screens</button>
+                <button type="button" class="theme-pill" data-showcase-theme="light" aria-pressed="false">Light screens</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="showcase-grid">
+            <figure class="shot shot-large" data-reveal>
+              <img
+                data-shot="conversation"
+                src="./assets/screens/app-conversation-dark.png"
+                width="1800"
+                height="1101"
+                loading="lazy"
+                alt="CoEdit conversation view with project messages, action summaries and session progress steps."
+              />
+              <figcaption>Conversation view — live steps, action summaries and session progress stay out of the way.</figcaption>
+            </figure>
+            <figure class="shot" data-reveal>
+              <img
+                data-shot="home"
+                src="./assets/screens/app-home-dark.png"
+                width="1800"
+                height="1101"
+                loading="lazy"
+                alt="CoEdit home screen with transparent letter mark and debossed COEDIT wordmark."
+              />
+              <figcaption>Home canvas — drop files or start with one prompt in dark or light mode.</figcaption>
+            </figure>
+            <figure class="shot" data-reveal>
+              <img
+                data-shot="settings"
+                src="./assets/screens/app-settings-dark.png"
+                width="1800"
+                height="1101"
+                loading="lazy"
+                alt="CoEdit settings screen showing MCP server controllers, permissions, skills and QA."
+              />
+              <figcaption>Settings — MCP servers, apps, permissions, skills, diagnostics and QA in one place.</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- HONEST BETA -->
+      <section class="section band honesty" id="beta">
+        <div class="wrap">
+          <div class="section-head">
+            <div>
+              <h2 class="display">Honest notes from the beta.</h2>
+            </div>
+            <p class="section-side">
+              We would rather you know what you are getting. CoEdit is in beta — strong where it works, still growing
+              elsewhere.
+            </p>
+          </div>
+
+          <div class="proscons">
+            <div class="pc pros">
+              <h3>Great for</h3>
+              <ul>
+                <li>
+                  <span class="mark good">✓</span>
+                  <span><strong>Directing, not editing.</strong> You bring the taste and the idea; CoEdit handles the tool juggling and technical checks.</span>
+                </li>
+                <li>
+                  <span class="mark good">✓</span>
+                  <span><strong>Short-form and social output.</strong> Reels, TikToks, Shorts, posters, thumbnails and launch clips are first-class citizens.</span>
+                </li>
+                <li>
+                  <span class="mark good">✓</span>
+                  <span><strong>Working with apps you already own.</strong> CapCut, Blender, Resolve and Adobe bridges meet the apps where they live.</span>
+                </li>
+                <li>
+                  <span class="mark good">✓</span>
+                  <span><strong>Staying in control.</strong> Preview approval, explicit app permissions and confirmations for installs keep you in the loop.</span>
+                </li>
+                <li>
+                  <span class="mark good">✓</span>
+                  <span><strong>Your files stay yours.</strong> Local-first project folders, MIT-licensed code and no lock-in to an online timeline.</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="pc cons">
+              <h3>Not quite yet</h3>
+              <ul>
+                <li>
+                  <span class="mark warn">–</span>
+                  <span><strong>It is beta software.</strong> Expect rough edges, occasional setup fuss and features that are still being polished.</span>
+                </li>
+                <li>
+                  <span class="mark warn">–</span>
+                  <span><strong>App bridges need the app.</strong> CapCut, Blender, Resolve and Adobe workflows require those desktop apps installed and allowed.</span>
+                </li>
+                <li>
+                  <span class="mark warn">–</span>
+                  <span><strong>Linux desktop control is limited.</strong> Window listing and focus work; full UI automation is a work in progress.</span>
+                </li>
+                <li>
+                  <span class="mark warn">–</span>
+                  <span><strong>AI media is optional.</strong> Image, video and voice generation need your own Gemini key; local FFmpeg, HTML and Pillow paths still work without one.</span>
+                </li>
+                <li>
+                  <span class="mark warn">–</span>
+                  <span><strong>Some assembly may be required.</strong> The desktop app can check and install runtimes, but a first run on a fresh machine still asks for a little patience.</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RESOURCES / FAQ -->
+      <section class="section resources" id="resources">
+        <div class="wrap">
+          <div class="section-head">
+            <div>
+              <h2 class="display">Questions, answered plainly.</h2>
+            </div>
+            <p class="section-side">
+              A few things people ask before they download. More detail lives in the app and the project README.
+            </p>
+          </div>
+
+          <div class="resource-grid">
+            <div class="faq">
+              <details open>
+                <summary>Do I need to know how to edit video?</summary>
+                <p>No. If you can describe the result to a friend, you can brief CoEdit. It asks a few follow-up questions in plain language before it starts.</p>
+              </details>
+              <details>
+                <summary>Does it replace CapCut, Premiere or Resolve?</summary>
+                <p>No — it works with them. CoEdit can prepare drafts and timelines for installed apps, or finish files itself with FFmpeg and its own render pipeline.</p>
+              </details>
+              <details>
+                <summary>What does it cost during beta?</summary>
+                <p>CoEdit is free to download and MIT-licensed while it is in beta. Optional AI media generation uses your own Gemini API key if you choose to add one.</p>
+              </details>
+              <details>
+                <summary>Does it upload my files?</summary>
+                <p>Your projects stay in local folders on your machine. External AI calls happen only when you use an optional AI feature and provide a key. Desktop app permissions are recorded in a local consent ledger.</p>
+              </details>
+              <details>
+                <summary>Which computer do I need?</summary>
+                <p>macOS, Windows or Linux on a modern 64-bit machine, with a supported CLI agent such as Antigravity (<code>agy</code>), OpenCode, Claude Code, Codex or Gemini CLI available. The first-run setup check walks you through anything missing.</p>
+              </details>
+            </div>
+
+            <aside class="quickstart">
+              <div class="quickstart-card">
+                <div class="qs-head">
+                  <span class="qs-label">Run from source (v0.5.0-beta.1)</span>
+                  <button type="button" class="btn-copy-code" id="copyQuickstartBtn">Copy</button>
+                </div>
+                <pre><code id="quickstartCode">git clone https://github.com/Hun49/coedit-studio.git CoEdit
+cd CoEdit
+node scripts/setup.mjs
+npm run app</code></pre>
+              </div>
+              <p class="qs-note">
+                Prefer a packaged app? The downloads page detects your OS and shows the matching beta build or source launch instructions.
+              </p>
+              <a class="btn btn-dark" href="./downloads.html">Go to downloads</a>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- FINAL CTA -->
+      <section class="final-cta">
+        <div class="final-mark" aria-hidden="true">
+          <svg viewBox="30 24 74 80" focusable="false">
+            <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="currentColor" />
+            <path d="M74 52L98 64L74 76V52Z" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="wrap final-inner">
+          <h2 class="display">Make the thing you keep describing.</h2>
+          <p>Download CoEdit for macOS, Windows or Linux and start with a sentence.</p>
+          <a class="btn btn-light" href="./downloads.html">Download CoEdit</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap footer-inner">
+        <a class="brand" href="./index.html" aria-label="CoEdit home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="30 24 74 80" focusable="false">
+              <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="currentColor" />
+              <path d="M74 52L98 64L74 76V52Z" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="brand-word">CoEdit</span>
+        </a>
+        <p class="footer-copy">MIT licensed · v0.5.0-beta.1 · Built for directors who would rather make things.</p>
+        <div class="footer-links">
+          <a href="./downloads.html">Downloads</a>
+          <a href="#what">What it is</a>
+          <a href="#beta">Beta notes</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="./script.js"></script>
+  </body>
+</html>

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CoEdit Stickman Studio Rig</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; }
+  body.theme-explainer { background: #f6f3ea; color: #1a1917; }
+  body.theme-action { background: radial-gradient(circle at 50% 35%, #192236 0%, #090c14 78%); color: #f5f5f7; }
+  svg { width: 100%; height: 100%; display: block; }
+  .bubble { font-weight: 700; letter-spacing: -0.02em; }
+</style>
+</head>
+<body class="theme-explainer">
+<svg id="stage" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="b" />
+      <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+    </filter>
+  </defs>
+  <g id="camera">
+    <g id="backdrop"></g>
+    <line id="ground" x1="80" y1="1420" x2="1000" y2="1420" stroke="#1a1917" stroke-width="6" stroke-linecap="round" opacity="0.22" />
+    <g id="fxLayer"></g>
+    <g id="hero"></g>
+    <g id="captionBubble"></g>
+  </g>
+</svg>
+<script>
+const THEME = "explainer"; // "explainer" | "action"
+const TIMELINE = [
+  { t: 0.0, pose: "neutral", expr: "smug", x: 540, y: 1420, bubble: "Okay, watch this." },
+  { t: 1.4, pose: "point", expr: "smug", x: 460, y: 1420, bubble: "One tiny mistake..." },
+  { t: 2.8, pose: "panicked", expr: "shocked", x: 540, y: 1420, bubble: "WAIT NO—", shake: 12 },
+  { t: 4.1, pose: "dash", expr: "determined", x: 760, y: 1380, bubble: "Fixed it!", ring: true }
+];
+
+const POSES = {
+  neutral:    { lean: 0,   hipY: -175, lArm: [-75, -135, -90, -55], rArm: [75, -135, 90, -55], lLeg: [-35, -75, -52, 0],  rLeg: [35, -75, 52, 0] },
+  point:      { lean: 8,   hipY: -175, lArm: [-60, -130, -85, -50], rArm: [120, -255, 220, -270], lLeg: [-40, -78, -55, 0], rLeg: [45, -78, 65, 0] },
+  shrug:      { lean: -4,  hipY: -170, lArm: [-80, -220, -130, -245], rArm: [80, -220, 130, -245], lLeg: [-35, -72, -48, 0], rLeg: [35, -72, 48, 0] },
+  panicked:   { lean: -12, hipY: -182, lArm: [-95, -340, -120, -445], rArm: [95, -340, 120, -445], lLeg: [-65, -70, -85, 0], rLeg: [65, -70, 85, 0] },
+  dash:       { lean: 28,  hipY: -160, lArm: [-130, -185, -210, -165], rArm: [120, -265, 210, -275], lLeg: [-90, -60, -165, 10], rLeg: [80, -90, 135, -10] }
+};
+
+function lerp(a, b, k) { return a + (b - a) * k; }
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+function easeOut(k) { return 1 - Math.pow(1 - clamp01(k), 3); }
+
+function cueAt(t) {
+  let idx = 0;
+  for (let i = 0; i < TIMELINE.length; i++) if (t >= TIMELINE[i].t) idx = i;
+  const cur = TIMELINE[idx];
+  const prev = TIMELINE[Math.max(0, idx - 1)];
+  const k = idx === 0 ? 1 : easeOut((t - cur.t) / 0.22);
+  return { prev, cur, k };
+}
+
+function renderRig(t) {
+  document.body.className = THEME === "action" ? "theme-action" : "theme-explainer";
+  const ink = THEME === "action" ? "#38bdf8" : "#1a1917";
+  const eyeColor = THEME === "action" ? "#090c14" : "#1a1917";
+  document.getElementById("ground").setAttribute("stroke", THEME === "action" ? "#64748b" : "#1a1917");
+
+  const { prev, cur, k } = cueAt(t);
+  const pA = POSES[prev.pose] || POSES.neutral;
+  const pB = POSES[cur.pose] || POSES.neutral;
+  const bob = Math.sin(t * 7.5) * 6;
+  const cx = lerp(prev.x ?? 540, cur.x ?? 540, k);
+  const cy = lerp(prev.y ?? 1420, cur.y ?? 1420, k);
+  const shakeX = cur.shake ? Math.sin(t * 62) * cur.shake * (1 - clamp01((t - cur.t) / 0.45)) : 0;
+  document.getElementById("camera").setAttribute("transform", `translate(${shakeX.toFixed(1)}, 0)`);
+
+  const lean = lerp(pA.lean, pB.lean, k);
+  const hipY = lerp(pA.hipY, pB.hipY, k) + bob;
+  const shY = hipY - 175;
+  const headY = shY - 68;
+  const interpArr = (a, b) => a.map((v, i) => lerp(v, b[i], k));
+  const lA = interpArr(pA.lArm, pB.lArm);
+  const rA = interpArr(pA.rArm, pB.rArm);
+  const lL = interpArr(pA.lLeg, pB.lLeg);
+  const rL = interpArr(pA.rLeg, pB.rLeg);
+
+  const glowAttr = THEME === "action" ? ' filter="url(#softGlow)"' : "";
+  const eyes = cur.expr === "shocked"
+    ? `<circle cx="-18" cy="${headY - 6}" r="7" fill="${eyeColor}"/><circle cx="18" cy="${headY - 6}" r="7" fill="${eyeColor}"/><ellipse cx="0" cy="${headY + 20}" rx="11" ry="14" fill="none" stroke="${eyeColor}" stroke-width="5"/>`
+    : `<line x1="-26" y1="${headY - 14}" x2="-10" y2="${headY - 6}" stroke="${eyeColor}" stroke-width="5" stroke-linecap="round"/><line x1="26" y1="${headY - 14}" x2="10" y2="${headY - 6}" stroke="${eyeColor}" stroke-width="5" stroke-linecap="round"/><circle cx="-18" cy="${headY}" r="4.5" fill="${eyeColor}"/><circle cx="18" cy="${headY}" r="4.5" fill="${eyeColor}"/><path d="M -14 ${headY + 18} Q 0 ${headY + 26} 16 ${headY + 14}" fill="none" stroke="${eyeColor}" stroke-width="5" stroke-linecap="round"/>`;
+
+  document.getElementById("hero").innerHTML = `
+    <g transform="translate(${cx.toFixed(1)}, ${cy.toFixed(1)}) rotate(${lean.toFixed(1)} 0 ${hipY})"${glowAttr}>
+      <path d="M 0 ${hipY} L ${lL[0]} ${lL[1]} L ${lL[2]} ${lL[3]}" fill="none" stroke="${ink}" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 0 ${hipY} L ${rL[0]} ${rL[1]} L ${rL[2]} ${rL[3]}" fill="none" stroke="${ink}" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="0" y1="${hipY}" x2="0" y2="${shY}" stroke="${ink}" stroke-width="16" stroke-linecap="round"/>
+      <path d="M 0 ${shY + 18} L ${lA[0]} ${lA[1]} L ${lA[2]} ${lA[3]}" fill="none" stroke="${ink}" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 0 ${shY + 18} L ${rA[0]} ${rA[1]} L ${rA[2]} ${rA[3]}" fill="none" stroke="${ink}" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="0" cy="${headY}" r="56" fill="${THEME === "action" ? "#e2e8f0" : "#ffffff"}" stroke="${ink}" stroke-width="13"/>
+      ${THEME === "action" ? "" : eyes}
+    </g>`;
+
+  const age = Math.max(0, t - cur.t);
+  document.getElementById("fxLayer").innerHTML = cur.ring && age < 0.6
+    ? `<circle cx="${cx}" cy="${cy - 220}" r="${(40 + age * 460).toFixed(1)}" fill="none" stroke="${ink}" stroke-width="${Math.max(1, 14 * (1 - age / 0.6)).toFixed(1)}" opacity="${(1 - age / 0.6).toFixed(2)}"/>`
+    : "";
+
+  const bubbleY = Math.max(420, cy + headY - 190);
+  document.getElementById("captionBubble").innerHTML = cur.bubble
+    ? `<g transform="translate(${cx.toFixed(1)}, ${bubbleY.toFixed(1)})">
+        <rect x="-260" y="-54" width="520" height="86" rx="22" fill="${THEME === "action" ? "#1e293b" : "#ffffff"}" stroke="${ink}" stroke-width="5"/>
+        <text class="bubble" x="0" y="-2" text-anchor="middle" font-size="38" fill="${THEME === "action" ? "#f8fafc" : "#1a1917"}">${cur.bubble}</text>
+      </g>`
+    : "";
+}
+
+window.__coeditSeek = (t) => renderRig(Number(t) || 0);
+window.seek = window.__coeditSeek;
+renderRig(0);
+</script>
+</body>
+</html>

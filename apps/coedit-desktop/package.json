@@ -1,0 +1,159 @@
+{
+  "name": "coedit-desktop",
+  "version": "0.5.0-beta.1",
+  "private": true,
+  "license": "MIT",
+  "author": "Hun49",
+  "homepage": "https://github.com/Hun49/coedit-studio",
+  "repository": "git+https://github.com/Hun49/coedit-studio.git",
+  "type": "module",
+  "description": "Cross-platform Electron desktop shell and starter UI sketch for CoEdit Studio.",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "prepack": "node ./scripts/prepare_bundle.mjs prepare",
+    "pack": "electron-builder --dir",
+    "postpack": "node ./scripts/prepare_bundle.mjs clean",
+    "predist:mac": "node ./scripts/prepare_bundle.mjs prepare",
+    "dist:mac": "electron-builder --mac",
+    "postdist:mac": "node ./scripts/prepare_bundle.mjs clean",
+    "predist:win": "node ./scripts/prepare_bundle.mjs prepare",
+    "dist:win": "electron-builder --win",
+    "postdist:win": "node ./scripts/prepare_bundle.mjs clean",
+    "predist:linux": "node ./scripts/prepare_bundle.mjs prepare",
+    "dist:linux": "electron-builder --linux",
+    "postdist:linux": "node ./scripts/prepare_bundle.mjs clean"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.coedit.studio",
+    "productName": "CoEdit",
+    "asar": true,
+    "files": [
+      "electron/**/*",
+      "renderer/**/*",
+      ".bundle/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../plugins/coedit",
+        "to": "studio-bundle/plugins/coedit"
+      },
+      {
+        "from": "../../.agents",
+        "to": "studio-bundle/.agents"
+      },
+      {
+        "from": "../../mcp-servers",
+        "to": "studio-bundle/mcp-servers",
+        "filter": [
+          "**/*",
+          "!**/__pycache__",
+          "!**/*.pyc",
+          "!custom/*/**"
+        ]
+      },
+      {
+        "from": "../../presets",
+        "to": "studio-bundle/presets"
+      },
+      {
+        "from": "../../scripts",
+        "to": "studio-bundle/scripts"
+      },
+      {
+        "from": "../../templates/remotion-studio",
+        "to": "studio-bundle/templates/remotion-studio",
+        "filter": [
+          "**/*",
+          "!**/node_modules/**"
+        ]
+      },
+      {
+        "from": "../../AGENTS.md",
+        "to": "studio-bundle/AGENTS.md"
+      },
+      {
+        "from": "../../skills",
+        "to": "studio-bundle/skills"
+      },
+      {
+        "from": "../../THIRD_PARTY_NOTICES.md",
+        "to": "studio-bundle/THIRD_PARTY_NOTICES.md"
+      },
+      {
+        "from": "../../GEMINI.md",
+        "to": "studio-bundle/GEMINI.md"
+      },
+      {
+        "from": "../../.mcp.json",
+        "to": "studio-bundle/.mcp.json"
+      },
+      {
+        "from": "../../opencode.json",
+        "to": "studio-bundle/opencode.json"
+      },
+      {
+        "from": "../../.cursor",
+        "to": "studio-bundle/.cursor"
+      },
+      {
+        "from": "../../.claude",
+        "to": "studio-bundle/.claude"
+      },
+      {
+        "from": "../../package.json",
+        "to": "studio-bundle/package.json"
+      },
+      {
+        "from": "../../pyproject.toml",
+        "to": "studio-bundle/pyproject.toml"
+      },
+      {
+        "from": "../../uv.lock",
+        "to": "studio-bundle/uv.lock"
+      }
+    ],
+    "mac": {
+      "icon": "assets/icon.icns",
+      "category": "public.app-category.video",
+      "artifactName": "CoEdit-${version}-mac-${arch}.${ext}",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "artifactName": "CoEdit-${version}-win-${arch}-setup.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "portable": {
+      "artifactName": "CoEdit-${version}-win-${arch}-portable.${ext}"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "AudioVideo",
+      "artifactName": "CoEdit-${version}-linux-${arch}.${ext}",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    }
+  }
+}

@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+/**
+ * Starter template for scaffolded CoEdit local MCP servers (Node.js MCP SDK).
+ * Logs diagnostics only to stderr so stdio JSON-RPC stdout remains clean.
+ */
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+
+const execFileAsync = promisify(execFile);
+
+const APP_NAME = "__APP_SLUG__";
+const APP_TITLE = "__APP_TITLE__";
+const APP_EXE = "__APP_EXE__";
+const COEDIT_ROOT = process.env.COEDIT_ROOT || path.resolve(process.cwd());
+
+function normalizeKey(value) {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+const SCOPE_CAPABILITIES = {
+  full: new Set(["ui", "bridge", "draft", "extendscript", "resolve", "live-bpy", "cli", "mcp-factory", "ui-and-bridge"]),
+  "ui-and-bridge": new Set(["ui", "bridge", "draft", "extendscript", "resolve", "live-bpy", "cli", "mcp-factory", "ui-and-bridge"]),
+  "ui-only": new Set(["ui"]),
+  "bridge-only": new Set(["bridge", "live-bpy", "extendscript", "resolve"]),
+  "draft-only": new Set(["draft"]),
+  "cli-only": new Set(["cli"]),
+  "mcp-factory": new Set(["mcp-factory"]),
+  "read-only": new Set(),
+};
+
+function scopeAllows(grantedScope, requiredScope) {
+  if (!requiredScope) return true;
+  const g = String(grantedScope || "ui-and-bridge").trim().toLowerCase();
+  const req = String(requiredScope).trim().toLowerCase();
+  if (g === req) return true;
+  const allowed = SCOPE_CAPABILITIES[g];
+  return Boolean(allowed && allowed.has(req));
+}
+
+function hasUserConsent(appName = APP_NAME, allowAllDesktopFallback = true, requiredScope = "cli") {
+  const consentPath = path.join(COEDIT_ROOT, ".coedit", "consent.json");
+  if (!existsSync(consentPath)) return false;
+  try {
+    const ledger = JSON.parse(readFileSync(consentPath, "utf8"));
+    const grants = ledger?.grants;
+    if (!grants || typeof grants !== "object") return false;
+    const target = normalizeKey(appName);
+    for (const [k, v] of Object.entries(grants)) {
+      if (normalizeKey(k) === target) {
+        return Boolean(v && v.granted === true && scopeAllows(v.scope, requiredScope));
+      }
+    }
+    if (allowAllDesktopFallback && grants["all-desktop-apps"]?.granted === true) {
+      return scopeAllows(grants["all-desktop-apps"].scope, requiredScope);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function runCli(args, timeoutMs = 30000) {
+  try {
+    const { stdout, stderr } = await execFileAsync(APP_EXE, args, {
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
+    });
+    return { ok: true, stdout_tail: stdout.slice(-4000), stderr_tail: stderr.slice(-4000) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err.code === "ENOENT" ? "executable_not_found" : "cli_execution_failed",
+      message: err.message,
+    };
+  }
+}
+
+const server = new McpServer({
+  name: "__SERVER_TITLE__",
+  version: "0.1.0",
+});
+
+server.registerTool(
+  "healthcheck",
+  {
+    description: "Check whether __APP_TITLE__ integration and user consent are ready.",
+    inputSchema: {},
+  },
+  async () => ({
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          ok: true,
+          app: APP_NAME,
+          title: APP_TITLE,
+          executable: APP_EXE,
+          consent_granted: hasUserConsent(APP_NAME) || hasUserConsent(APP_TITLE),
+        }),
+      },
+    ],
+  })
+);
+
+server.registerTool(
+  "inspect_app_state",
+  {
+    description: "Read-only inspection of __APP_TITLE__ local files or config state.",
+    inputSchema: {
+      target: z.string().optional(),
+    },
+  },
+  async ({ target }) => {
+    const info = {
+      ok: true,
+      app: APP_NAME,
+      target: target || null,
+      exists: target ? existsSync(path.resolve(target)) : null,
+      note: "Extend this server with REA-verified CLI flags or schema readers.",
+    };
+    return {
+      content: [{ type: "text", text: JSON.stringify(info) }],
+    };
+  }
+);
+
+server.registerTool(
+  "run_app_cli",
+  {
+    description: "Execute a consented __APP_TITLE__ CLI subcommand cleanly without shell injection.",
+    inputSchema: {
+      args: z.array(z.string()).default([]),
+    },
+  },
+  async ({ args }) => {
+    if (!(hasUserConsent(APP_NAME) || hasUserConsent(APP_TITLE))) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              ok: false,
+              error: "consent_required",
+              app_name: APP_NAME,
+              message: `User consent for '${APP_NAME}' is required before executing ${APP_TITLE} CLI commands.`,
+            }),
+          },
+        ],
+      };
+    }
+    const res = await runCli(args);
+    return {
+      content: [{ type: "text", text: JSON.stringify(res) }],
+    };
+  }
+);
+
+const transport = new StdioServerTransport();
+await server.connect(transport);

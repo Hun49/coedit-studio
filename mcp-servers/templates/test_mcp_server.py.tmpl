@@ -1,0 +1,50 @@
+"""Smoke and contract test template for scaffolded CoEdit Python MCP servers."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def _verify() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    env = dict(os.environ)
+    env["COEDIT_ROOT"] = str(repo_root)
+    env["PYTHONPATH"] = os.pathsep.join([
+        str(repo_root / "mcp-servers"),
+        str(repo_root / "mcp-servers" / "custom"),
+    ])
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "__MODULE_NAME__"],
+        cwd=str(repo_root),
+        env=env,
+    )
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = await session.list_tools()
+            names = [t.name for t in tools.tools]
+            assert "healthcheck" in names, f"Missing healthcheck in {names}"
+            assert "inspect_app_state" in names, f"Missing inspect_app_state in {names}"
+            for name in names:
+                assert len(name) <= 42, f"Tool name '{name}' exceeds 42 char limit ({len(name)})"
+
+            hc = await session.call_tool("healthcheck", {})
+            assert hc.content, "healthcheck returned empty content"
+            payload = json.loads(hc.content[0].text)
+            assert payload.get("ok") is True, f"Unexpected healthcheck payload: {payload}"
+
+
+def test_handshake() -> None:
+    asyncio.run(_verify())
+
+
+if __name__ == "__main__":
+    test_handshake()

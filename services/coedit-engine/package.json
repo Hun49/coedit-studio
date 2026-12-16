@@ -1,0 +1,16 @@
+{
+  "name": "coedit-engine",
+  "version": "0.5.0-beta.1",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Pure Node.js loopback HTTP/WS backend engine orchestrating CoEdit projects, warm CLI agents, consent/GUI lock sync, app scanning, and media streaming.",
+  "main": "src/server.mjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0",
+    "ws": "^8.18.0"
+  }
+}

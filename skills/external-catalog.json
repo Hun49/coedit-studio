@@ -1,0 +1,77 @@
+{
+  "description": "Optional external community packs on skills.sh not bundled directly inside CoEdit. Users or setup workflows can install any of these locally with `npx skills add <package>` via `find-skills`.",
+  "official_npm_packages": [
+    "opencode-ai",
+    "@google/gemini-cli",
+    "rea-agents",
+    "remotion",
+    "@remotion/cli",
+    "playwright",
+    "@playwright/cli",
+    "skills",
+    "tsx"
+  ],
+  "official_runtimes": [
+    "node",
+    "uv",
+    "ffmpeg",
+    "venv",
+    "playwright",
+    "faster_whisper",
+    "rea",
+    "opencode",
+    "gemini_cli"
+  ],
+  "recommended_external": [
+    {
+      "package": "remotion-dev/skills@remotion-best-practices",
+      "category": "motion-graphics",
+      "url": "https://skills.sh/remotion-dev/skills/remotion-best-practices"
+    },
+    {
+      "package": "heygen-com/hyperframes@hyperframes",
+      "category": "motion-graphics",
+      "url": "https://skills.sh/heygen-com/hyperframes/hyperframes"
+    },
+    {
+      "package": "Liamrjohnston/remotion-motion-graphics-skill@motion-graphics",
+      "category": "motion-graphics",
+      "url": "https://github.com/Liamrjohnston/remotion-motion-graphics-skill"
+    },
+    {
+      "package": "iart-ai/kinetic-typography-skills@kinetic-typography",
+      "category": "kinetic-typography",
+      "url": "https://github.com/iart-ai/kinetic-typography-skills"
+    },
+    {
+      "package": "kajisho5/ffmpeg-skill@ffmpeg-skill",
+      "category": "video-ffmpeg",
+      "url": "https://github.com/kajisho5/ffmpeg-skill"
+    },
+    {
+      "package": "nextlevelbuilder/ui-ux-pro-max-skill@ui-ux-pro-max",
+      "category": "ui-design",
+      "url": "https://skills.sh/nextlevelbuilder/ui-ux-pro-max-skill/ui-ux-pro-max"
+    },
+    {
+      "package": "digitalsamba/agent-video-toolkit@ffmpeg",
+      "category": "video-ffmpeg",
+      "url": "https://skills.sh/digitalsamba/agent-video-toolkit/ffmpeg"
+    },
+    {
+      "package": "roble3/cc-blender-skill@blender-modeling",
+      "category": "blender-3d",
+      "url": "https://skills.sh/roble3/cc-blender-skill/blender-modeling"
+    },
+    {
+      "package": "roble3/cc-blender-skill@blender-animation",
+      "category": "blender-3d",
+      "url": "https://skills.sh/roble3/cc-blender-skill/blender-animation"
+    },
+    {
+      "package": "omer-metin/skills-for-antigravity@video-directing",
+      "category": "directing",
+      "url": "https://skills.sh/omer-metin/skills-for-antigravity/video-directing"
+    }
+  ]
+}

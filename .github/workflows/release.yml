@@ -1,0 +1,119 @@
+name: Verify and Release CoEdit Studio
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (e.g. v0.5.0-beta.1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install FFmpeg for Python media/vision tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install Node dependencies
+        run: |
+          npm ci
+          npm --prefix services/coedit-engine ci
+          npm --prefix apps/coedit-desktop ci
+      - name: Sync Python test environment
+        run: uv sync --frozen --group dev
+      - name: Run JS tests, Python tests, and repo checks
+        env:
+          CI: "true"
+        run: |
+          npm test
+          npm run test:py
+          npm run check
+
+  build-desktop:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+            script: dist:mac
+            files: |
+              apps/coedit-desktop/dist/*.dmg
+              apps/coedit-desktop/dist/*.zip
+          - os: windows-latest
+            platform: win
+            script: dist:win
+            files: |
+              apps/coedit-desktop/dist/*.exe
+          - os: ubuntu-latest
+            platform: linux
+            script: dist:linux
+            files: |
+              apps/coedit-desktop/dist/*.AppImage
+              apps/coedit-desktop/dist/*.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm --prefix services/coedit-engine ci
+          npm --prefix apps/coedit-desktop ci
+      - name: Package CoEdit Desktop (${{ matrix.platform }})
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm --prefix apps/coedit-desktop run ${{ matrix.script }}
+      - name: Upload built installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: coedit-${{ matrix.platform }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  publish-release:
+    needs: [verify, build-desktop]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --prerelease \
+              --title "CoEdit Studio $TAG" \
+              --notes "CoEdit Studio beta installers for macOS, Windows, and Linux. macOS & Windows beta builds are currently unsigned."
+          fi

@@ -1,0 +1,277 @@
+{
+  "vendored_skills": [
+    {
+      "name": "reverse-engineer-anything",
+      "source_repo": "morluto/rea",
+      "license": "MIT",
+      "files_count": 9,
+      "sha256": "779320b26cb88106575f6afcfcf566a8e41d786d776e083e76999c12eee8ea92"
+    },
+    {
+      "name": "find-skills",
+      "source_repo": "vercel-labs/skills",
+      "license": "MIT",
+      "files_count": 1,
+      "sha256": "913b9d37d0d54047dd65222bb8c67b2bf04e3cb87dcad1729068d7a8b2c8c396"
+    },
+    {
+      "name": "mcp-builder",
+      "source_repo": "anthropics/skills",
+      "license": "Apache-2.0",
+      "files_count": 11,
+      "sha256": "49a831f7e8273d623be25d8fffdd1401e096961319feda8800808c0d78acbfd1"
+    },
+    {
+      "name": "frontend-design",
+      "source_repo": "anthropics/skills",
+      "license": "Apache-2.0",
+      "files_count": 2,
+      "sha256": "89496d5dd00f4810205f351759594fc2742bf8eea85a2f2b2d1de59f4bd91576"
+    },
+    {
+      "name": "brand-guidelines",
+      "source_repo": "anthropics/skills",
+      "license": "Apache-2.0",
+      "files_count": 2,
+      "sha256": "e48840db6ea772ceecdb68b4e50f8cc77e2534b7580aeaf4a6fe6ee7bd845d7d"
+    },
+    {
+      "name": "blender-motion-state-inspection",
+      "source_repo": "affaan-m/everything-claude-code",
+      "license": "MIT",
+      "files_count": 1,
+      "sha256": "217af7f76f4349a84d537084e9fe4a4f3f566b893d27a12c6477c5283ea351de"
+    },
+    {
+      "name": "winapp-ui-automation",
+      "source_repo": "microsoft/winappcli",
+      "license": "MIT",
+      "files_count": 3,
+      "sha256": "2eaf10774cbfb4f0fba0f1c58fe79680afa8d451b18156a14eab9254b97e9ccf"
+    },
+    {
+      "name": "windows-ui-automation",
+      "source_repo": "martinholovsky/claude-skills-generator",
+      "license": "Unlicense",
+      "files_count": 4,
+      "sha256": "4215262883c889e039e0abb44029c366e7fc01a7516a451debb2acfd1558edd6"
+    },
+    {
+      "name": "macos-accessibility",
+      "source_repo": "martinholovsky/claude-skills-generator",
+      "license": "Unlicense",
+      "files_count": 4,
+      "sha256": "a81af2511db2394f3403a22d8007317fca5b87ff27757ba9f68c016a445963c9"
+    },
+    {
+      "name": "linux-at-spi2",
+      "source_repo": "martinholovsky/claude-skills-generator",
+      "license": "Unlicense",
+      "files_count": 4,
+      "sha256": "a7cb3fbcab87fb4870960770d973fe4bf36f628cd1610c2141e19597d90117b7"
+    },
+    {
+      "name": "capcut",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 6,
+      "sha256": "8da434aa7ae4d938eb3d208c9c7eab6602fdef92370d15c71e40e4884381353f"
+    },
+    {
+      "name": "hook-writer",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 6,
+      "sha256": "9f723af449219f91ae3c9de6678a49ef7ac83d3f8600b09c00dc39a0fad6f9da"
+    },
+    {
+      "name": "captions-and-clipping",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 6,
+      "sha256": "d8774fcfa39903c3b7a33cc2006069b641b03d62692bca04768ca69251aeb6e1"
+    },
+    {
+      "name": "short-form-video-script",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 6,
+      "sha256": "04f942c14fcb6d8eb3345730b31f190cdaeeebf8648f861b4f1a8ba1762d17da"
+    },
+    {
+      "name": "brand-profile",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 8,
+      "sha256": "e8f0ae7253a452d78ed9b0767c3c5a79c48caf7a559709df73bad3d0d36c85e7"
+    },
+    {
+      "name": "voice-builder",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 8,
+      "sha256": "7b30372590ba3b1d1a3a0db0fe173b812cb4db63f99890311656ce62382d3f68"
+    },
+    {
+      "name": "design-and-templates",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "aa75a2a73b94b5ff346d613f9a61150c4f51742f4b0d9877d24241486f545c07"
+    },
+    {
+      "name": "thumbnail-design",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "db1be1116188dd846685b340e28d2c2f50ef356ea2f4cc6192c7055b62596a67"
+    },
+    {
+      "name": "carousel-writer",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 8,
+      "sha256": "60d2a4f2081b457c0a8ee81f0836262fdb991922e5a42fa3ecdc69aafaebe9a5"
+    },
+    {
+      "name": "ai-video",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "1fddab78cbef5bbf48cc3e8f1f5439f2f6c0febb520b9e529e56c35711775b3c"
+    },
+    {
+      "name": "veo-3",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "e1ea0f17b252f138314428ead174ba329806134720b63263c4cfeb74244946a9"
+    },
+    {
+      "name": "nano-banana",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "97359389ba9f86a04a276a8136934d6e238078359bb7c130a1c931a4bc5c98e1"
+    },
+    {
+      "name": "ai-voiceover",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "dcba6e77ddc8e484d1c8223778f40b9667622ad2e226ee4466b16ff4d5dc7a4d"
+    },
+    {
+      "name": "ai-music-and-sound",
+      "source_repo": "social-media-skills/skills",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "eea014eb6541f2ea25018bed74c9391e0b72fa569718d3ab9ab41c0e578792b6"
+    },
+    {
+      "name": "davinci-resolve",
+      "source_repo": "terminalskills/skills",
+      "license": "Apache-2.0",
+      "files_count": 2,
+      "sha256": "7463f9b9245c65af5310cc306d6302406a75875108dbccafc31cd4770db40699"
+    },
+    {
+      "name": "computer-vision-opencv",
+      "source_repo": "mindrally/skills",
+      "license": "Apache-2.0",
+      "files_count": 1,
+      "sha256": "c96c047d884d197e68f5bf8ebe157f2f37dbc9aa48918ae10d8c9468b02c1b06"
+    },
+    {
+      "name": "product-launch-motion",
+      "source_repo": "AbubakrChan/product-launch-motion",
+      "license": "MIT",
+      "files_count": 5,
+      "sha256": "d7996d59122a4c5830e46b741e927f56df8ded89f422eacd4ba859f96c329e38"
+    },
+    {
+      "name": "nanobanana-prompting",
+      "source_repo": "u2n4/gemini-media-mcp",
+      "license": "MIT",
+      "files_count": 2,
+      "sha256": "94262076a45161c039e1b3eba58b80466cdea138d788786ac568ca05d33a5559"
+    },
+    {
+      "name": "omni-prompting",
+      "source_repo": "u2n4/gemini-media-mcp",
+      "license": "MIT",
+      "files_count": 2,
+      "sha256": "a764cdedc676e6080ff86a2c791285f82b41106267dca6c8e1ae9a52229688ac"
+    },
+    {
+      "name": "gemini-api-cli",
+      "source_repo": "google-gemini/gemini-skills",
+      "license": "Apache-2.0",
+      "files_count": 1,
+      "sha256": "b6647e0c3fd61f4b3c4995750bbc56505ceef8fffc153b2e22385fc44c4e44d1"
+    },
+    {
+      "name": "gemini-api-dev",
+      "source_repo": "google-gemini/gemini-skills",
+      "license": "Apache-2.0",
+      "files_count": 2,
+      "sha256": "8542df2dde133344001c4138dcf88774f4ac7f8910b9920f56df26472dbb041b"
+    },
+    {
+      "name": "gemini-omni-flash-api",
+      "source_repo": "google-gemini/gemini-skills",
+      "license": "Apache-2.0",
+      "files_count": 7,
+      "sha256": "755c03b96870cf00b003fdda745107377d37170b558468c4d2eec67d178f8b6c"
+    },
+    {
+      "name": "chrome-devtools",
+      "source_repo": "ChromeDevTools/chrome-devtools-mcp",
+      "license": "Apache-2.0",
+      "files_count": 1,
+      "sha256": "3dbca8528db5940abc28faaebfd73a0fd08c34a5f3f46ff6b7810ea39b183de5"
+    },
+    {
+      "name": "playwright-cli",
+      "source_repo": "microsoft/playwright-cli",
+      "license": "Apache-2.0",
+      "files_count": 12,
+      "sha256": "de919915a2ffaee0bf5adb4e2a077dcc90cc45d055d3f58f99e2001afb0e3991"
+    },
+    {
+      "name": "banner-design",
+      "source_repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "license": "MIT",
+      "files_count": 3,
+      "sha256": "ade793105ab0d9c23118778250c72cff6d6ec6dfc3858504109a6f816a88626f"
+    },
+    {
+      "name": "brand",
+      "source_repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "license": "MIT",
+      "files_count": 20,
+      "sha256": "ea976a7acf7844aabe32c5a15d41a8ff4420518ceda461043d0fc2669cd3c96f"
+    },
+    {
+      "name": "design",
+      "source_repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "license": "MIT",
+      "files_count": 42,
+      "sha256": "7c0082e5aaa1dba713e7b8b24c5f651083b998a4082e6ca322ee5576e1cea542"
+    },
+    {
+      "name": "design-system",
+      "source_repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "license": "MIT",
+      "files_count": 32,
+      "sha256": "f2fece07013e83ee182bd7b52a892973492ee63fff9da80dc7171588d4df834c"
+    },
+    {
+      "name": "slides",
+      "source_repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "license": "MIT",
+      "files_count": 7,
+      "sha256": "cd7f8addf6a51a87d687a445159914476c63814b0b5eeb0ee7c3be50d64a5d48"
+    }
+  ]
+}

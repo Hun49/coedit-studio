@@ -1,0 +1,1275 @@
+import crypto from "node:crypto";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { WebSocketServer } from "ws";
+
+const ENGINE_BUNDLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+function readEngineVersion() {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(ENGINE_BUNDLE_ROOT, "services", "coedit-engine", "package.json"), "utf8"));
+    return String(pkg?.version || "0.5.0-beta.1");
+  } catch {
+    return "0.5.0-beta.1";
+  }
+}
+const ENGINE_VERSION = readEngineVersion();
+import { AgentOrchestrator } from "./agentOrchestrator.mjs";
+import {
+  invalidateDiscoveryCache,
+  invalidateToolingCache,
+  listConfiguredMcpServersAsync,
+  listSkillsAndDomainsAsync,
+  readCoeditStateFiles,
+  runDeviceDiscovery,
+} from "./appScanner.mjs";
+import {
+  getProviderKeyStatus,
+  partitionSecretUpdates,
+  resolveCoeditRoot,
+  resolveInside,
+  saveCoeditSecrets,
+} from "./envPath.mjs";
+import { createPythonBridge } from "./pythonBridge.mjs";
+import {
+  createProject,
+  deleteProject,
+  getOrCreateMediaThumbnail,
+  getProjectDetail,
+  getProjectSummary,
+  handleMultipartUpload,
+  importFilePaths,
+  invalidateProjectCache,
+  listProjects,
+  pipeFileResponse,
+  streamProjectMedia,
+  syncProjectMediaCounters,
+  updateProjectTitle,
+  writeJsonAtomic,
+} from "./projectStore.mjs";
+import { startStateWatcher } from "./stateWatcher.mjs";
+import { readJsonSafe, releaseUiLockNative, updateJsonStateLocked, withNamedMutex } from "./stateStore.mjs";
+import { runProjectShellCommand, stopAllProjectShells, stopProjectShell } from "./terminalBridge.mjs";
+import {
+  classifyTrustTier,
+  getToolchainStatus,
+  installApprovedCapability,
+  installManagedRuntimes,
+  loadCapabilityCatalog,
+} from "./toolManager.mjs";
+
+const STATIC_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".woff2": "font/woff2",
+  ".json": "application/json",
+};
+
+function timingSafeMatch(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      req.resume();
+      throw new Error("payload_too_large");
+    }
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("invalid_json_body");
+  }
+}
+
+export async function createCoeditEngine({
+  coeditRoot: initialRoot = resolveCoeditRoot(),
+  port = 0,
+  token = crypto.randomBytes(24).toString("hex"),
+  uiDir = "",
+  spawnFn = spawn,
+} = {}) {
+  let activeRoot = path.resolve(initialRoot);
+  const discoveryCache = { timestampMs: 0, data: null };
+  const toolingCache = new Map();
+  const wsClients = new Set();
+  const authorizedImportPaths = new Set();
+  function authorizeImportPaths(paths = []) {
+    const stateDirs = [path.join(path.resolve(activeRoot), ".coedit")];
+    try {
+      stateDirs.push(path.join(realpathSync(activeRoot), ".coedit"));
+    } catch {}
+    const added = [];
+    for (const raw of paths || []) {
+      const rawStr = typeof raw === "string" ? raw : "";
+      if (!rawStr.trim()) continue;
+      try {
+        const realSrc = realpathSync(path.resolve(rawStr));
+        if (stateDirs.some((sd) => resolveInside(sd, realSrc))) continue;
+        const st = statSync(realSrc);
+        if (!st.isFile()) continue;
+        authorizedImportPaths.add(realSrc);
+        added.push(realSrc);
+      } catch {}
+    }
+    return added;
+  }
+  const uiApprovalSecret = crypto.randomBytes(32).toString("hex");
+  const uiSessionFile = (rootDir) => path.join(rootDir, ".coedit", "ui_session.json");
+  const externalUiSessionsDir = () => {
+    const rawExtUiDir = String(process.env.COEDIT_UI_SESSIONS_DIR || "");
+    return rawExtUiDir.trim()
+      ? path.resolve(rawExtUiDir)
+      : path.join(os.homedir(), ".coedit", "ui_sessions");
+  };
+  const externalUiSessionFile = (rootDir) => {
+    let resolvedRoot = path.resolve(rootDir);
+    try {
+      resolvedRoot = realpathSync(resolvedRoot);
+    } catch {}
+    const digest = crypto.createHash("sha256").update(resolvedRoot).digest("hex");
+    return path.join(externalUiSessionsDir(), `${digest}.json`);
+  };
+  async function writeUiSessionMarker(rootDir) {
+    const payload = {
+      pid: process.pid,
+      secret_digest: crypto.createHash("sha256").update(uiApprovalSecret).digest("hex"),
+      started_at_ms: Date.now(),
+    };
+    try {
+      await mkdir(path.join(rootDir, ".coedit"), { recursive: true });
+      await writeJsonAtomic(uiSessionFile(rootDir), payload);
+    } catch {}
+    try {
+      const extDir = externalUiSessionsDir();
+      await mkdir(extDir, { recursive: true, mode: 0o700 });
+      const extPath = externalUiSessionFile(rootDir);
+      await writeJsonAtomic(extPath, payload);
+      const { chmod } = await import("node:fs/promises");
+      await chmod(extPath, 0o600);
+    } catch {}
+  }
+  async function removeUiSessionMarker(rootDir) {
+    try {
+      const { rm } = await import("node:fs/promises");
+      await rm(uiSessionFile(rootDir), { force: true });
+      await rm(externalUiSessionFile(rootDir), { force: true });
+    } catch {}
+  }
+  await writeUiSessionMarker(activeRoot);
+
+  function broadcast(event, data = {}) {
+    const msg = JSON.stringify({ event, data, ts: Date.now() });
+    for (const ws of wsClients) {
+      if (ws.readyState === 1) {
+        try {
+          ws.send(msg);
+        } catch {}
+      }
+    }
+  }
+
+  async function emitWatcherEvent(event, data = {}) {
+    if (event === "project.updated" && data?.slug) {
+      const rootSnap = activeRoot;
+      invalidateProjectCache(rootSnap, data.slug);
+      const summary = await getProjectSummary(rootSnap, data.slug).catch(() => null);
+      if (rootSnap !== activeRoot) return;
+      broadcast("project.updated", { ...data, ...(summary ? { summary } : { deleted: true }) });
+      return;
+    }
+    if (event === "ui_lock.updated") {
+      broadcast("ui_lock.updated", { uiLock: readCoeditStateFiles(activeRoot).uiLock });
+      return;
+    }
+    if (event === "consent.updated") {
+      broadcast("consent.updated", { consent: readCoeditStateFiles(activeRoot).consent });
+      return;
+    }
+    if (event === "qa.updated") {
+      broadcast("qa.updated", { qaState: readCoeditStateFiles(activeRoot).qaState });
+      return;
+    }
+    broadcast(event, data);
+  }
+
+  let orchestrator = new AgentOrchestrator({
+    coeditRoot: activeRoot,
+    bundleRoot: ENGINE_BUNDLE_ROOT,
+    emitEvent: broadcast,
+    spawnFn,
+  });
+  let pythonBridge = createPythonBridge({ coeditRoot: activeRoot, bundleRoot: ENGINE_BUNDLE_ROOT });
+
+  let activeToolchainJob = null;
+
+  let watcher = startStateWatcher(activeRoot, (ev, d) => {
+    emitWatcherEvent(ev, d).catch(() => {});
+  });
+
+  async function switchWorkspace(nextRoot) {
+    const resolved = path.resolve(nextRoot);
+    if (!existsSync(resolved)) {
+      return { ok: false, error: "workspace_not_found", path: resolved };
+    }
+    watcher.close();
+    stopAllProjectShells();
+    orchestrator.shutdown();
+    pythonBridge.shutdown();
+    await removeUiSessionMarker(activeRoot);
+    authorizedImportPaths.clear();
+    invalidateProjectCache(activeRoot);
+    activeRoot = resolved;
+    await mkdir(path.join(activeRoot, ".coedit"), { recursive: true });
+    await mkdir(path.join(activeRoot, "projects"), { recursive: true });
+    await writeUiSessionMarker(activeRoot);
+    invalidateDiscoveryCache(discoveryCache);
+    invalidateToolingCache(toolingCache);
+    orchestrator = new AgentOrchestrator({
+      coeditRoot: activeRoot,
+      bundleRoot: ENGINE_BUNDLE_ROOT,
+      emitEvent: broadcast,
+      spawnFn,
+    });
+    pythonBridge = createPythonBridge({ coeditRoot: activeRoot, bundleRoot: ENGINE_BUNDLE_ROOT });
+    watcher = startStateWatcher(activeRoot, (ev, d) => {
+      emitWatcherEvent(ev, d).catch(() => {});
+    });
+    broadcast("tooling.updated", { workspaceChanged: true });
+    return { ok: true, coeditRoot: activeRoot };
+  }
+
+  function isAllowedLocalOrigin(originHeader) {
+    if (!originHeader || originHeader === "null") return false;
+    try {
+      const parsed = new URL(originHeader);
+      return (
+        parsed.protocol === "http:" &&
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function isQueryTokenAllowedRoute(method, pathname) {
+    if (method !== "GET") return false;
+    return /^\/api\/projects\/[^/]+\/(?:media|thumb)\/[^/]+\/.+$/.test(pathname);
+  }
+
+  function isAuthorized(req, urlObj, { allowQueryToken = false } = {}) {
+    const auth = req.headers.authorization || "";
+    if (auth.startsWith("Bearer ") && timingSafeMatch(auth.slice(7).trim(), token)) {
+      return true;
+    }
+    if (allowQueryToken) {
+      const qp = urlObj.searchParams.get("token");
+      if (qp && timingSafeMatch(qp, token)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const origin = req.headers.origin || "";
+    if (isAllowedLocalOrigin(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+    }
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(isLocalOrigin ? 204 : 403);
+      res.end();
+      return;
+    }
+
+    const urlObj = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = urlObj.pathname;
+
+    if (req.method === "GET" && pathname === "/sdk/coedit-client.mjs") {
+      const candidates = [
+        path.join(activeRoot, "packages", "coedit-client", "src", "index.mjs"),
+        path.join(ENGINE_BUNDLE_ROOT, "packages", "coedit-client", "src", "index.mjs"),
+      ];
+      const sdkFile = candidates.find((p) => existsSync(p));
+      if (sdkFile) {
+        const sdkBuf = readFileSync(sdkFile);
+        res.writeHead(200, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Content-Length": sdkBuf.length,
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(sdkBuf);
+        return;
+      }
+    }
+
+    // Serve static UI bundle if uiDir is set and request is non-API
+    if (!pathname.startsWith("/api/") && pathname !== "/ws") {
+      if (uiDir && existsSync(uiDir)) {
+        const cleanPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        const target = resolveInside(uiDir, cleanPath);
+        if (target && existsSync(target) && statSync(target).isFile()) {
+          const ext = path.extname(target).toLowerCase();
+          const headers = {
+            "Content-Type": STATIC_MIME[ext] || "application/octet-stream",
+            "X-Content-Type-Options": "nosniff",
+          };
+          if (ext === ".html") {
+            headers["X-Frame-Options"] = "DENY";
+            headers["Content-Security-Policy"] =
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none';";
+          }
+          res.writeHead(200, headers);
+          pipeFileResponse(res, target);
+          return;
+        }
+      }
+      sendJson(res, 404, { ok: false, error: "not_found" });
+      return;
+    }
+
+    if (!isAuthorized(req, urlObj, { allowQueryToken: isQueryTokenAllowedRoute(req.method || "GET", pathname) })) {
+      sendJson(res, 401, { ok: false, error: "unauthorized" });
+      return;
+    }
+
+    try {
+      // 1. Health
+      if (req.method === "GET" && pathname === "/api/health") {
+        sendJson(res, 200, {
+          ok: true,
+          version: ENGINE_VERSION,
+          platform: process.platform,
+          coeditRoot: activeRoot,
+          workers: orchestrator.getActiveWorkers(),
+        });
+        return;
+      }
+
+      // 1b. Sanitized Beta Diagnostics (never includes raw secrets or user API keys)
+      if (req.method === "GET" && pathname === "/api/diagnostics") {
+        const [servers, { skills }, inv] = await Promise.all([
+          listConfiguredMcpServersAsync(activeRoot, ENGINE_BUNDLE_ROOT, { cache: toolingCache }),
+          listSkillsAndDomainsAsync(activeRoot, ENGINE_BUNDLE_ROOT, { cache: toolingCache }),
+          runDeviceDiscovery(activeRoot, { force: false, cache: discoveryCache, pythonBridge }),
+        ]);
+        const state = readCoeditStateFiles(activeRoot);
+        sendJson(res, 200, {
+          ok: true,
+          generatedAt: new Date().toISOString(),
+          version: ENGINE_VERSION,
+          platform: process.platform,
+          arch: process.arch,
+          nodeVersion: process.versions.node,
+          status: inv.status,
+          workspaceName: path.basename(activeRoot),
+          selectedCli: state.profile?.cliAgent || "agy",
+          cliAgents: (inv.cliAgents || []).map((c) => ({ id: c.id, installed: Boolean(c.installed) })),
+          runtimesReady: Object.fromEntries(
+            Object.entries(inv.runtimes || {}).map(([k, v]) => [k, Boolean(v)])
+          ),
+          providers: getProviderKeyStatus(activeRoot),
+          browser: inv.browser || {},
+          appsInstalled: (inv.apps || []).filter((a) => a.installed).map((a) => a.id),
+          serversSummary: {
+            total: servers.length,
+            enabled: servers.filter((s) => s.status !== "off").length,
+            off: servers.filter((s) => s.status === "off").map((s) => s.name),
+          },
+          skillsCount: skills.length,
+          uiLock: { locked: Boolean(state.uiLock?.locked) },
+          qaSummary: {
+            targetsCount: Object.keys(state.qaState?.targets || {}).length,
+            historyCount: Array.isArray(state.qaState?.history) ? state.qaState.history.length : 0,
+          },
+          capabilitiesSummary: {
+            pending: (state.capabilityRequests || []).filter((r) => r.status === "pending").length,
+            installed: (state.installedCapabilities || []).length,
+          },
+          pythonWorker: pythonBridge.getStats(),
+        });
+        return;
+      }
+
+      // 2. Onboarding detect
+      if (req.method === "GET" && pathname === "/api/onboarding/detect") {
+        const refresh = urlObj.searchParams.get("refresh") === "1";
+        const inv = await runDeviceDiscovery(activeRoot, { force: refresh, cache: discoveryCache, pythonBridge });
+        const state = readCoeditStateFiles(activeRoot);
+        sendJson(res, 200, { ...inv, ...state });
+        return;
+      }
+
+      // 3. Onboarding setup
+      if (req.method === "POST" && pathname === "/api/onboarding/setup") {
+        const body = await readJsonBody(req);
+        if (body.coeditRoot && path.resolve(body.coeditRoot) !== activeRoot) {
+          const sw = await switchWorkspace(body.coeditRoot);
+          if (!sw.ok) {
+            sendJson(res, 400, sw);
+            return;
+          }
+        }
+
+        const profile = await updateJsonStateLocked(
+          activeRoot,
+          "workspace_profile.mutex",
+          "workspace_profile.json",
+          {},
+          (curProfile) => ({
+            ...(curProfile && typeof curProfile === "object" ? curProfile : {}),
+            cliAgent: body.cliAgent || "agy",
+            autoApproveCliPermissions: body.autoApproveCliPermissions !== false,
+            selectedApps: Array.isArray(body.selectedApps) ? body.selectedApps : [],
+            customApps: Array.isArray(body.customApps) ? body.customApps : [],
+            onboardingCompleted: true,
+            tourCompleted: Boolean(body.tourCompleted),
+            updatedAtMs: Date.now(),
+          })
+        );
+
+        // Persist user consent grants if confirmed during Trust step (synchronized with Python consent.mutex)
+        if (body.consents && typeof body.consents === "object") {
+          const now = Date.now();
+          await updateJsonStateLocked(
+            activeRoot,
+            "consent.mutex",
+            "consent.json",
+            { grants: {} },
+            (curState) => {
+              const grants = { ...(curState?.grants || {}) };
+              for (const [appKey, granted] of Object.entries(body.consents)) {
+                const cleanKey = String(appKey).trim().toLowerCase();
+                if (!cleanKey) continue;
+                grants[cleanKey] = {
+                  granted: Boolean(granted),
+                  scope: cleanKey === "mcp-factory" ? "mcp-factory" : "ui-and-bridge",
+                  note: "Confirmed during desktop onboarding",
+                  updated_at_ms: now,
+                };
+              }
+              return { grants };
+            }
+          );
+        }
+
+        if (body.secrets && typeof body.secrets === "object") {
+          const { rejected } = partitionSecretUpdates(body.secrets);
+          if (rejected.length > 0) {
+            sendJson(res, 400, { ok: false, error: "disallowed_secret_key", keys: rejected });
+            return;
+          }
+          saveCoeditSecrets(activeRoot, body.secrets);
+          invalidateDiscoveryCache(discoveryCache);
+        }
+
+        // Queue background MCP Factory provisioning for non-builtin extra/custom apps
+        const builtinIds = new Set([
+          "ffmpeg_media", "blender", "capcut", "davinci_resolve",
+          "photoshop", "after_effects", "premiere_pro", "illustrator", "coedit_genai",
+        ]);
+        const toProvision = [...(body.selectedApps || []), ...(body.customApps || [])].filter(
+          (item) => item && item.id && !builtinIds.has(item.id) && (body.consents?.["mcp-factory"] || body.consents?.[item.id])
+        );
+        if (toProvision.length > 0) {
+          orchestrator.enqueueCustomAppProvisioning(toProvision);
+        }
+        orchestrator.ensurePythonEnvironment();
+
+        broadcast("tooling.updated", { onboarding: true });
+        sendJson(res, 200, {
+          ok: true,
+          coeditRoot: activeRoot,
+          profile,
+          queuedProvisioning: toProvision.map((a) => a.id),
+        });
+        return;
+      }
+
+      // 4. Tooling & Studio State
+      if (req.method === "GET" && pathname === "/api/tooling") {
+        const [servers, { skills, domains }, inv] = await Promise.all([
+          listConfiguredMcpServersAsync(activeRoot, ENGINE_BUNDLE_ROOT, { cache: toolingCache }),
+          listSkillsAndDomainsAsync(activeRoot, ENGINE_BUNDLE_ROOT, { cache: toolingCache }),
+          runDeviceDiscovery(activeRoot, { force: false, cache: discoveryCache, pythonBridge }),
+        ]);
+        const state = readCoeditStateFiles(activeRoot);
+        sendJson(res, 200, {
+          ok: true,
+          servers,
+          disabledServers: Array.isArray(state.profile?.disabledServers) ? state.profile.disabledServers : [],
+          skillsCount: skills.length,
+          skills,
+          domains,
+          workers: orchestrator.getActiveWorkers(),
+          apps: inv.apps,
+          cliAgents: inv.cliAgents,
+          runtimes: inv.runtimes,
+          providers: getProviderKeyStatus(activeRoot),
+          browser: inv.browser,
+          toolchain: getToolchainStatus(activeRoot),
+          ...state,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/servers") {
+        const body = await readJsonBody(req);
+        const normalizeServer = (raw) => {
+          const v = String(raw || "").trim().toLowerCase();
+          if (!v) return "";
+          return v.startsWith("coedit-") ? v.slice(7) : v.startsWith("coedit_") ? v.slice(7) : v;
+        };
+        if (!Array.isArray(body.disabledServers) && !normalizeServer(body.name || body.serverName)) {
+          sendJson(res, 400, { ok: false, error: "server_name_required" });
+          return;
+        }
+        const nextProfile = await updateJsonStateLocked(
+          activeRoot,
+          "workspace_profile.mutex",
+          "workspace_profile.json",
+          {},
+          (curProfile) => {
+            const disabledSet = new Set(
+              (Array.isArray(curProfile?.disabledServers) ? curProfile.disabledServers : [])
+                .map(normalizeServer)
+                .filter(Boolean)
+            );
+            if (Array.isArray(body.disabledServers)) {
+              disabledSet.clear();
+              for (const entry of body.disabledServers) {
+                const norm = normalizeServer(entry);
+                if (norm) disabledSet.add(norm);
+              }
+            } else {
+              const targetName = normalizeServer(body.name || body.serverName);
+              if (body.enabled === false) disabledSet.add(targetName);
+              else disabledSet.delete(targetName);
+            }
+            return {
+              ...(curProfile && typeof curProfile === "object" ? curProfile : {}),
+              disabledServers: [...disabledSet].sort(),
+              updatedAtMs: Date.now(),
+            };
+          }
+        );
+        broadcast("tooling.updated", { serversUpdated: true, disabledServers: nextProfile.disabledServers });
+        sendJson(res, 200, {
+          ok: true,
+          disabledServers: nextProfile.disabledServers,
+          servers: await listConfiguredMcpServersAsync(activeRoot, ENGINE_BUNDLE_ROOT, { cache: toolingCache }),
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/profile") {
+        const body = await readJsonBody(req);
+        const nextProfile = await updateJsonStateLocked(
+          activeRoot,
+          "workspace_profile.mutex",
+          "workspace_profile.json",
+          {},
+          (curProfile) => ({
+            ...(curProfile && typeof curProfile === "object" ? curProfile : {}),
+            ...(typeof body.cliAgent === "string" && body.cliAgent.trim() ? { cliAgent: body.cliAgent.trim() } : {}),
+            ...(typeof body.autoApproveCliPermissions === "boolean"
+              ? { autoApproveCliPermissions: body.autoApproveCliPermissions }
+              : {}),
+            ...(Array.isArray(body.disabledServers)
+              ? {
+                  disabledServers: [
+                    ...new Set(
+                      body.disabledServers
+                        .map((s) => String(s || "").trim().toLowerCase().replace(/^coedit[-_]/, ""))
+                        .filter(Boolean)
+                    ),
+                  ].sort(),
+                }
+              : {}),
+            updatedAtMs: Date.now(),
+          })
+        );
+        broadcast("tooling.updated", { profileUpdated: true });
+        sendJson(res, 200, { ok: true, profile: nextProfile });
+        return;
+      }
+
+      // 4c. Self-managed CoEdit Toolchain & Consented Capabilities
+      if (pathname === "/api/toolchain") {
+        if (req.method === "GET") {
+          sendJson(res, 200, { ...getToolchainStatus(activeRoot), activeJob: activeToolchainJob });
+          return;
+        }
+      }
+
+      if (req.method === "POST" && (pathname === "/api/toolchain/install" || pathname === "/api/toolchain/update")) {
+        const body = await readJsonBody(req);
+        const curConsent = readCoeditStateFiles(activeRoot).consent || { grants: {} };
+        const hasGrant = Boolean(curConsent.grants?.["coedit-toolchain"]?.granted);
+        if (!hasGrant && body.grantToolchainConsent !== true) {
+          sendJson(res, 403, { ok: false, error: "toolchain_consent_required" });
+          return;
+        }
+        if (activeToolchainJob) {
+          sendJson(res, 409, { ok: false, error: "toolchain_install_in_progress", activeJob: activeToolchainJob });
+          return;
+        }
+        if (body.grantToolchainConsent === true) {
+          await updateJsonStateLocked(
+            activeRoot,
+            "consent.mutex",
+            "consent.json",
+            { grants: {} },
+            (prevConsent) => {
+              const grants = { ...(prevConsent?.grants || {}) };
+              grants["coedit-toolchain"] = {
+                granted: true,
+                scope: "toolchain",
+                note: "Confirmed CoEdit self-managed runtime installation",
+                updated_at_ms: Date.now(),
+              };
+              return { grants };
+            }
+          );
+          broadcast("consent.updated", { appName: "coedit-toolchain", granted: true });
+        }
+
+        const tcStatus = getToolchainStatus(activeRoot);
+        let targets = Array.isArray(body.targets) ? body.targets.filter(Boolean) : [];
+        if (pathname === "/api/toolchain/update" && !targets.length) {
+          targets = Object.entries(tcStatus.managed || {})
+            .filter(([, v]) => v?.updateAvailable)
+            .map(([k]) => k);
+        }
+        if (!targets.length && pathname === "/api/toolchain/install") {
+          targets = ["node", "uv", "ffmpeg", "venv"];
+        }
+        if (!targets.length) {
+          sendJson(res, 200, { ok: true, nothingToDo: true, toolchain: tcStatus });
+          return;
+        }
+
+        activeToolchainJob = { targets, startedAtMs: Date.now() };
+        const runInstall = async () => {
+          try {
+            const out = await installManagedRuntimes({
+              coeditRoot: activeRoot,
+              targets,
+              verifyIfPresent: body.force !== true,
+              onProgress: (ev) => broadcast("setup.progress", ev),
+            });
+            invalidateDiscoveryCache(discoveryCache);
+            broadcast("tooling.updated", { toolchainUpdated: true });
+            return out;
+          } finally {
+            activeToolchainJob = null;
+          }
+        };
+
+        if (body.wait === true) {
+          const out = await runInstall();
+          sendJson(res, out.ok ? 200 : 500, out);
+        } else {
+          runInstall().catch((err) => {
+            broadcast("setup.progress", { kind: "toolchain", status: "error", message: err?.message || "Toolchain install failed." });
+          });
+          sendJson(res, 202, { ok: true, started: true, targets });
+        }
+        return;
+      }
+
+      if (pathname === "/api/capabilities") {
+        if (req.method === "GET") {
+          const st = readCoeditStateFiles(activeRoot);
+          sendJson(res, 200, {
+            ok: true,
+            requests: st.capabilityRequests || [],
+            installed: st.installedCapabilities || [],
+            catalog: loadCapabilityCatalog(activeRoot),
+          });
+          return;
+        }
+      }
+
+      if (req.method === "POST" && pathname === "/api/capabilities/request") {
+        const body = await readJsonBody(req);
+        const kind = String(body.kind || "").trim().toLowerCase();
+        const name = String(body.name || "").trim();
+        const source = String(body.source || "").trim();
+        const reason = String(body.reason || "").trim();
+        if (!["skill", "npm_tool", "plugin", "cli", "runtime"].includes(kind) || !name || !source || !reason) {
+          sendJson(res, 400, { ok: false, error: "invalid_capability_request" });
+          return;
+        }
+        const trustTier = classifyTrustTier(activeRoot, { kind, source });
+        const entry = {
+          id: `cap-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
+          kind,
+          name,
+          source,
+          reason,
+          destination: body.destination || (kind === "skill" ? `.agents/skills/${name.toLowerCase()}` : "~/.coedit/tools/"),
+          license_note: body.license_note || (trustTier === "external_unverified" ? "Verify external license before commercial distribution." : "Official / catalog source"),
+          trust_tier: trustTier,
+          status: "pending",
+          created_at_ms: Date.now(),
+          updated_at_ms: Date.now(),
+        };
+        await updateJsonStateLocked(
+          activeRoot,
+          "capabilities.mutex",
+          "capability_requests.json",
+          { requests: [] },
+          (doc) => ({ requests: [...(doc?.requests || []), entry].slice(-100) })
+        );
+        broadcast("capabilities.updated", { id: entry.id, status: "pending" });
+        sendJson(res, 201, { ok: true, request: entry });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/capabilities/decide") {
+        const body = await readJsonBody(req);
+        const id = String(body.id || "").trim();
+        const decision = String(body.decision || "").trim().toLowerCase();
+        if (!id || !["approve", "deny"].includes(decision)) {
+          sendJson(res, 400, { ok: false, error: "invalid_decision_payload" });
+          return;
+        }
+        const claim = await withNamedMutex(activeRoot, "capabilities.mutex", async () => {
+          const doc = readJsonSafe(path.join(activeRoot, ".coedit", "capability_requests.json"), { requests: [] });
+          const requests = [...(doc.requests || [])];
+          const target = requests.find((r) => r.id === id);
+          if (!target) return { kind: "not_found" };
+          if (decision === "deny") {
+            target.status = "denied";
+            target.decided_by = "desktop_ui";
+            target.updated_at_ms = Date.now();
+            await writeJsonAtomic(path.join(activeRoot, ".coedit", "capability_requests.json"), { requests });
+            return { kind: "denied", target };
+          }
+          if (target.status === "installing") return { kind: "busy", target };
+          target.status = "installing";
+          target.decided_by = "desktop_ui";
+          target.approved_by = "desktop_ui";
+          target.updated_at_ms = Date.now();
+          await writeJsonAtomic(path.join(activeRoot, ".coedit", "capability_requests.json"), { requests });
+          return { kind: "claimed", target: { ...target } };
+        });
+
+        if (claim.kind === "not_found") {
+          sendJson(res, 404, { ok: false, error: "capability_request_not_found" });
+          return;
+        }
+        if (claim.kind === "busy") {
+          sendJson(res, 409, { ok: false, error: "capability_install_in_progress", request: claim.target });
+          return;
+        }
+        if (claim.kind === "denied") {
+          broadcast("capabilities.updated", { id, status: "denied" });
+          sendJson(res, 200, { ok: true, request: claim.target });
+          return;
+        }
+
+        const claimedTarget = claim.target;
+        broadcast("capabilities.updated", { id, status: "installing" });
+
+        try {
+          const installResult = await installApprovedCapability(claimedTarget, {
+            coeditRoot: activeRoot,
+            onProgress: (ev) => broadcast("setup.progress", ev),
+          });
+          let finalized = null;
+          await updateJsonStateLocked(
+            activeRoot,
+            "capabilities.mutex",
+            "capability_requests.json",
+            { requests: [] },
+            (doc) => {
+              const requests = [...(doc?.requests || [])];
+              const idx = requests.findIndex((r) => r.id === id);
+              if (idx >= 0) {
+                requests[idx] = {
+                  ...requests[idx],
+                  status: "installed",
+                  install_result: installResult,
+                  updated_at_ms: Date.now(),
+                };
+                finalized = requests[idx];
+              }
+              return { requests };
+            }
+          );
+          invalidateDiscoveryCache(discoveryCache);
+          invalidateToolingCache(toolingCache);
+          broadcast("capabilities.updated", { id, status: "installed" });
+          broadcast("tooling.updated", { capabilityInstalled: claimedTarget.name });
+          if (body.notifyAgent !== false && body.slug) {
+            orchestrator.sendChatMessage({
+              slug: String(body.slug),
+              prompt: `User trusted and installed '${claimedTarget.name}' (${claimedTarget.kind}). Continue the task using it cleanly.`,
+            });
+          }
+          sendJson(res, 200, { ok: true, request: finalized || { ...claimedTarget, status: "installed" }, installResult });
+        } catch (err) {
+          let failedReq = null;
+          await updateJsonStateLocked(
+            activeRoot,
+            "capabilities.mutex",
+            "capability_requests.json",
+            { requests: [] },
+            (doc) => {
+              const requests = [...(doc?.requests || [])];
+              const idx = requests.findIndex((r) => r.id === id);
+              if (idx >= 0) {
+                requests[idx] = {
+                  ...requests[idx],
+                  status: "failed",
+                  error: err?.message || "install_failed",
+                  updated_at_ms: Date.now(),
+                };
+                failedReq = requests[idx];
+              }
+              return { requests };
+            }
+          );
+          broadcast("capabilities.updated", { id, status: "failed" });
+          sendJson(res, 400, {
+            ok: false,
+            error: err?.message || "install_failed",
+            request: failedReq || { ...claimedTarget, status: "failed", error: err?.message || "install_failed" },
+          });
+        }
+        return;
+      }
+
+      // 4b. API Providers & Secrets Vault (returns booleans only, never raw keys)
+      if (pathname === "/api/providers") {
+        if (req.method === "GET") {
+          sendJson(res, 200, { ok: true, providers: getProviderKeyStatus(activeRoot) });
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJsonBody(req);
+          const secretUpdates =
+            body.secrets && typeof body.secrets === "object" && !Array.isArray(body.secrets)
+              ? body.secrets
+              : body;
+          const { rejected } = partitionSecretUpdates(secretUpdates);
+          if (rejected.length > 0) {
+            sendJson(res, 400, { ok: false, error: "disallowed_secret_key", keys: rejected });
+            return;
+          }
+          const next = saveCoeditSecrets(activeRoot, secretUpdates);
+          if (discoveryCache?.data) {
+            discoveryCache.data.providers = next;
+          } else if (discoveryCache?.inflight) {
+            invalidateDiscoveryCache(discoveryCache);
+          }
+          broadcast("tooling.updated", { providersUpdated: true });
+          sendJson(res, 200, { ok: true, providers: next });
+          return;
+        }
+      }
+
+      // 5. Workspace get/switch
+      if (pathname === "/api/workspace") {
+        if (req.method === "GET") {
+          sendJson(res, 200, { ok: true, coeditRoot: activeRoot });
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJsonBody(req);
+          const sw = await switchWorkspace(body.coeditRoot || "");
+          sendJson(res, sw.ok ? 200 : 400, sw);
+          return;
+        }
+      }
+
+      // 6. Consent ledger get/set & Lock release
+      if (pathname === "/api/consent") {
+        if (req.method === "GET") {
+          sendJson(res, 200, { ok: true, ...readCoeditStateFiles(activeRoot).consent });
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJsonBody(req);
+          const appName = String(body.appName || body.app_name || "").trim().toLowerCase();
+          if (!appName) {
+            sendJson(res, 400, { ok: false, error: "app_name_required" });
+            return;
+          }
+          const nextConsent = await updateJsonStateLocked(
+            activeRoot,
+            "consent.mutex",
+            "consent.json",
+            { grants: {} },
+            (cur) => {
+              const grants = { ...(cur?.grants || {}) };
+              grants[appName] = {
+                granted: Boolean(body.granted),
+                scope: body.scope || (appName === "mcp-factory" ? "mcp-factory" : "ui-and-bridge"),
+                note: body.note || "Updated from CoEdit Studio",
+                updated_at_ms: Date.now(),
+              };
+              return { grants };
+            }
+          );
+          broadcast("consent.updated", { appName, granted: Boolean(body.granted), consent: nextConsent });
+          sendJson(res, 200, { ok: true, ...nextConsent });
+          return;
+        }
+      }
+
+      if (req.method === "POST" && pathname === "/api/ui-lock/release") {
+        const body = await readJsonBody(req);
+        const relRes = await releaseUiLockNative(activeRoot, {
+          workflowId: String(body.workflowId || body.workflow_id || ""),
+          force: Boolean(body.force),
+        });
+        if (relRes.released) {
+          broadcast("ui_lock.updated", { uiLock: readCoeditStateFiles(activeRoot).uiLock });
+        }
+        sendJson(res, relRes.ok ? 200 : 400, relRes);
+        return;
+      }
+
+      // 7. Projects list / create
+      if (pathname === "/api/projects") {
+        if (req.method === "GET") {
+          sendJson(res, 200, { ok: true, projects: await listProjects(activeRoot) });
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJsonBody(req);
+          const created = await createProject(activeRoot, {
+            name: body.name || "",
+            prompt: body.prompt || "",
+            uniqueSuffix: body.uniqueSuffix !== false,
+          });
+          const summary = await getProjectSummary(activeRoot, created.slug).catch(() => null);
+          broadcast("project.updated", { slug: created.slug, created: true, ...(summary ? { summary } : {}) });
+          sendJson(res, 201, { ok: true, project: created });
+          return;
+        }
+      }
+
+      // 8. Project-specific routes /api/projects/:slug/...
+      const mProj = /^\/api\/projects\/([^/]+)(?:\/(.+))?$/.exec(pathname);
+      if (mProj) {
+        const slug = decodeURIComponent(mProj[1]);
+        const subRoute = mProj[2] || "";
+
+        if (!subRoute) {
+          if (req.method === "GET") {
+            const detail = await getProjectDetail(activeRoot, slug);
+            if (!detail) {
+              sendJson(res, 404, { ok: false, error: "project_not_found" });
+              return;
+            }
+            sendJson(res, 200, {
+              ok: true,
+              project: detail,
+              session: orchestrator.getSessionStatus(slug),
+            });
+            return;
+          }
+          if (req.method === "PATCH") {
+            const body = await readJsonBody(req);
+            const updated = await updateProjectTitle(activeRoot, slug, body.title);
+            if (!updated) {
+              sendJson(res, 404, { ok: false, error: "project_not_found" });
+              return;
+            }
+            const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
+            broadcast("project.updated", { slug, ...(summary ? { summary } : {}) });
+            sendJson(res, 200, { ok: true, project: updated });
+            return;
+          }
+          if (req.method === "DELETE") {
+            orchestrator.closeProjectSession(slug);
+            const removed = await deleteProject(activeRoot, slug);
+            if (!removed) {
+              sendJson(res, 404, { ok: false, error: "project_not_found" });
+              return;
+            }
+            broadcast("project.updated", { slug, deleted: true });
+            sendJson(res, 200, { ok: true, deleted: slug });
+            return;
+          }
+        }
+
+        if (req.method === "POST" && subRoute === "upload") {
+          const result = await handleMultipartUpload(req, activeRoot, slug);
+          if (result.ok) {
+            const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
+            broadcast("project.updated", { slug, area: "inputs", ...(summary ? { summary } : {}) });
+          }
+          sendJson(res, result.ok ? 200 : 400, result);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "import-paths") {
+          const body = await readJsonBody(req);
+          const result = await importFilePaths(activeRoot, slug, body.filePaths || [], {
+            authorizedPaths: authorizedImportPaths,
+          });
+          if (result.ok) {
+            const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
+            broadcast("project.updated", { slug, area: "inputs", ...(summary ? { summary } : {}) });
+          }
+          sendJson(res, result.ok ? 200 : 400, result);
+          return;
+        }
+
+        const mMedia = /^media\/([^/]+)\/(.+)$/.exec(subRoute);
+        if (req.method === "GET" && mMedia) {
+          streamProjectMedia(req, res, activeRoot, slug, decodeURIComponent(mMedia[1]), decodeURIComponent(mMedia[2]));
+          return;
+        }
+
+        const mThumb = /^thumb\/([^/]+)\/(.+)$/.exec(subRoute);
+        if (req.method === "GET" && mThumb) {
+          const thumb = await getOrCreateMediaThumbnail(
+            activeRoot,
+            slug,
+            decodeURIComponent(mThumb[1]),
+            decodeURIComponent(mThumb[2])
+          );
+          if (!thumb.ok) {
+            sendJson(res, thumb.status || 400, thumb);
+            return;
+          }
+          const st = statSync(thumb.filePath);
+          res.writeHead(200, {
+            "Content-Type": thumb.contentType,
+            "Content-Length": st.size,
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none';",
+          });
+          pipeFileResponse(res, thumb.filePath);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "chat") {
+          const body = await readJsonBody(req);
+          const resChat = await orchestrator.sendChatMessage({
+            slug,
+            prompt: body.prompt || "",
+            driver: body.driver || "",
+            attachments: body.attachments || [],
+            mode: body.mode === "steer" ? "steer" : "queue",
+          });
+          sendJson(res, resChat.ok ? 200 : 400, resChat);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "abort") {
+          const ab = orchestrator.abortTurn(slug);
+          sendJson(res, ab.ok ? 200 : 404, ab);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "checkpoint") {
+          const body = await readJsonBody(req);
+          const out = await pythonBridge.call(
+            "update_checkpoint",
+            {
+              slug,
+              checkpoint: body.checkpoint,
+              approved: body.approved !== false,
+              artifact_paths: body.artifact_paths || body.artifactPaths || null,
+              notes: body.notes || "",
+            },
+            { extraEnv: { COEDIT_UI_APPROVAL_SECRET: uiApprovalSecret } }
+          );
+          const pyRes = out.result || { ok: false, error: out.error || "checkpoint_failed" };
+          invalidateProjectCache(activeRoot, slug);
+          const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
+          broadcast("project.updated", { slug, ...(summary ? { summary } : {}) });
+          if (body.notifyAgent !== false && pyRes.ok !== false && !pyRes.error) {
+            const approved = body.approved !== false;
+            const notePrompt = approved
+              ? `User approved '${body.checkpoint}'. Proceed to the next step cleanly.`
+              : `User requested revisions on '${body.checkpoint}': ${body.notes || "Ask what feels off and adjust before regenerating."}`;
+            orchestrator.sendChatMessage({ slug, prompt: notePrompt, mode: approved ? "queue" : "steer" });
+          }
+          sendJson(res, pyRes.error ? 400 : 200, pyRes);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "revise") {
+          const body = await readJsonBody(req);
+          const out = await pythonBridge.call(
+            "reset_project_for_revision",
+            {
+              slug,
+              scope: body.scope || "edit_only",
+              reason: body.reason || "",
+              archivePrevious: body.archivePrevious !== false,
+            },
+            { extraEnv: { COEDIT_UI_APPROVAL_SECRET: uiApprovalSecret } }
+          );
+          const pyRes = out.result || { ok: false, error: out.error || "revision_reset_failed" };
+          await syncProjectMediaCounters(activeRoot, slug).catch(() => null);
+          const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
+          broadcast("project.updated", { slug, ...(summary ? { summary } : {}) });
+          broadcast("qa.updated", { slug, qaState: readCoeditStateFiles(activeRoot).qaState });
+          if (body.notifyAgent !== false && pyRes.ok !== false && !pyRes.error) {
+            const archiveNote = pyRes.archived_to ? `Previous pass archived under ${pyRes.archived_to}. ` : "";
+            const remakePrompt =
+              body.scope === "full_rescript"
+                ? `User wants to delete/archive that draft and re-script/remake from scratch. ${archiveNote}Feedback: ${body.reason || "Discuss with the user what missed, write a stronger script/brief, and re-run subagents."}`
+                : `User wants to archive/redo the edit keeping the core brief. ${archiveNote}Feedback: ${body.reason || "Ask quick feedback or adjust pacing/scripting/visuals and render a fresh preview."}`;
+            orchestrator.sendChatMessage({ slug, prompt: remakePrompt, mode: "steer" });
+          }
+          sendJson(res, pyRes.error ? 400 : 200, pyRes);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "shell") {
+          const body = await readJsonBody(req);
+          const started = runProjectShellCommand({
+            coeditRoot: activeRoot,
+            slug,
+            commandLine: body.command || "",
+            onData: (ev) => broadcast("console.data", { slug, ...ev }),
+          });
+          sendJson(res, started.ok ? 200 : 400, { ok: started.ok, runId: started.runId, error: started.error });
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "shell/stop") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, { ok: stopProjectShell(body.runId) });
+          return;
+        }
+      }
+
+      sendJson(res, 404, { ok: false, error: "route_not_found" });
+    } catch (err) {
+      const status =
+        err.message === "payload_too_large"
+          ? 413
+          : err.message === "invalid_json_body"
+          ? 400
+          : 500;
+      if (status === 413) {
+        res.setHeader("Connection", "close");
+      }
+      sendJson(res, status, {
+        ok: false,
+        error: err.message,
+      });
+    }
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    const origin = req.headers.origin;
+    if (origin !== undefined && !isAllowedLocalOrigin(origin)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const urlObj = new URL(req.url || "/", "http://127.0.0.1");
+    if (urlObj.pathname !== "/ws" || !isAuthorized(req, urlObj, { allowQueryToken: true })) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wsClients.add(ws);
+      ws.send(JSON.stringify({ event: "engine.connected", data: { coeditRoot: activeRoot }, ts: Date.now() }));
+      ws.on("close", () => wsClients.delete(ws));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : port;
+
+  return {
+    port: actualPort,
+    token,
+    url: `http://127.0.0.1:${actualPort}`,
+    wsUrl: `ws://127.0.0.1:${actualPort}/ws?token=${encodeURIComponent(token)}`,
+    getCoeditRoot: () => activeRoot,
+    authorizeImportPaths,
+    getPythonWorkerStats: () => pythonBridge.getStats(),
+    async close() {
+      watcher.close();
+      stopAllProjectShells();
+      orchestrator.shutdown();
+      pythonBridge.shutdown();
+      authorizedImportPaths.clear();
+      await removeUiSessionMarker(activeRoot);
+      for (const ws of wsClients) {
+        try {
+          ws.terminate();
+        } catch {}
+      }
+      wsClients.clear();
+      server.closeAllConnections?.();
+      await Promise.race([
+        new Promise((resolve) => server.close(resolve)),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]);
+    },
+  };
+}
+
+// Standalone CLI launch (`node src/server.mjs --port 4310 --root ... --ui-dir ...`)
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  const args = process.argv.slice(2);
+  const getArg = (flag, fallback = "") => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
+  };
+  const port = Number(getArg("--port", "0")) || 0;
+  const coeditRoot = getArg("--root", resolveCoeditRoot());
+  const uiDir = getArg("--ui-dir", "");
+  const token = process.env.COEDIT_ENGINE_TOKEN || crypto.randomBytes(24).toString("hex");
+  const engine = await createCoeditEngine({ coeditRoot, port, token, uiDir });
+  console.log(JSON.stringify({ ok: true, url: engine.url, wsUrl: engine.wsUrl, port: engine.port, token: engine.token }));
+  const shutdown = async () => {
+    await engine.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}

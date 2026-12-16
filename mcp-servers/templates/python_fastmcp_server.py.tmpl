@@ -1,0 +1,128 @@
+"""Starter template for scaffolded CoEdit local MCP servers (Python MCPServer + CLI/Config/UI sync)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from common.consent_store import (
+    acquire_ui_lock,
+    get_ui_lock,
+    has_user_consent,
+    release_ui_lock,
+)
+from common.platform_paths import find_executable, get_coedit_root, prune_backup_entries
+__UI_SYNC_IMPORTS__
+
+mcp = MCPServer("__SERVER_TITLE__")
+APP_NAME = "__APP_SLUG__"
+APP_TITLE = "__APP_TITLE__"
+APP_EXECUTABLE = "__APP_EXE__"
+
+
+def _log(message: str) -> None:
+    """Log diagnostics strictly to stderr so stdio JSON-RPC stdout stays uncorrupted."""
+    print(f"[{APP_NAME}-mcp] {message}", file=sys.stderr, flush=True)
+
+
+def _require_consent() -> dict[str, Any] | None:
+    if has_user_consent(APP_NAME) or has_user_consent(APP_TITLE):
+        return None
+    return {
+        "ok": False,
+        "error": "consent_required",
+        "app_name": APP_NAME,
+        "message": (
+            f"User consent for '{APP_NAME}' is required before modifying {APP_TITLE} files or driving its UI. "
+            "Ask the user and call record_user_consent first."
+        ),
+    }
+
+
+def _backup_before_write(target: Path) -> str | None:
+    if not target.exists():
+        return None
+    backup_dir = get_coedit_root() / ".coedit" / "backups" / APP_NAME
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_path = backup_dir / f"{target.name}.{int(time.time())}.bak"
+    shutil.copy2(target, backup_path)
+    prune_backup_entries(backup_dir, max_keep=20, prefix=f"{target.name}.")
+    return str(backup_path)
+
+
+def _run_cli(args: list[str], timeout_sec: float = 30.0) -> dict[str, Any]:
+    """Run __APP_TITLE__ CLI cleanly with shell=False and structured error handling."""
+    exe = find_executable([APP_EXECUTABLE])
+    if not exe:
+        return {"ok": False, "error": "executable_not_found", "executable": APP_EXECUTABLE}
+    try:
+        res = subprocess.run(
+            [exe, *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+        return {
+            "ok": res.returncode == 0,
+            "returncode": res.returncode,
+            "stdout_tail": res.stdout[-4000:].strip(),
+            "stderr_tail": res.stderr[-4000:].strip(),
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "cli_timeout", "timeout_sec": timeout_sec}
+    except Exception as exc:
+        return {"ok": False, "error": "cli_execution_failed", "message": str(exc)}
+
+
+@mcp.tool()
+def healthcheck() -> dict[str, Any]:
+    """Check whether __APP_TITLE__, user consent, and UI lock state are ready."""
+    exe = find_executable([APP_EXECUTABLE])
+    return {
+        "ok": True,
+        "app": APP_NAME,
+        "title": APP_TITLE,
+        "installed": bool(exe),
+        "executable": exe,
+        "consent_granted": bool(has_user_consent(APP_NAME) or has_user_consent(APP_TITLE)),
+        "ui_lock": get_ui_lock(),
+    }
+
+
+@mcp.tool()
+def inspect_app_state(target_path: str = "") -> dict[str, Any]:
+    """Read-only inspection of __APP_TITLE__ executable, local files, or config state."""
+    exe = find_executable([APP_EXECUTABLE])
+    info: dict[str, Any] = {
+        "ok": True,
+        "app": APP_NAME,
+        "installed": bool(exe),
+        "executable": exe,
+    }
+    if target_path:
+        p = Path(target_path).expanduser().resolve()
+        info["target_exists"] = p.exists()
+        info["target_path"] = str(p)
+        if p.is_file() and p.suffix.lower() == ".json" and p.stat().st_size <= 262_144:
+            try:
+                info["json_keys"] = sorted(json.loads(p.read_text(encoding="utf-8")).keys())
+            except Exception as exc:
+                info["json_error"] = str(exc)
+    return info
+__UI_SYNC_TOOL__
+
+
+def main() -> None:
+    _log(f"Starting {APP_TITLE} MCP server")
+    mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,41 @@
+{
+  "coedit-preflight-reminder": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./bin/run_hook.mjs preflight_hook.mjs",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./bin/run_hook.mjs preflight_hook.mjs",
+        "timeout": 10
+      }
+    ]
+  },
+  "coedit-safety-and-consent": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/run_hook.mjs safety_guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "coedit-vision-qa-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./bin/run_hook.mjs qa_stop_hook.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

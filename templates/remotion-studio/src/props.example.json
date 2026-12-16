@@ -1,0 +1,12 @@
+{
+  "headline": "FUTURE DROP",
+  "subheadline": "Engineered for Midnight Motion",
+  "badgeText": "LIMITED EDITION",
+  "ctaText": "TAP LINK IN BIO",
+  "bgColor": "#090D16",
+  "accentColor": "#38BDF8",
+  "captions": [
+    { "text": "Precision built in 3D", "startSec": 0.4, "endSec": 2.2 },
+    { "text": "Synced to the drop", "startSec": 2.3, "endSec": 4.6 }
+  ]
+}

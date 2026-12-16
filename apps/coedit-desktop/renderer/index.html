@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; media-src 'self' blob: http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:*; object-src 'none'; base-uri 'none';"
+    />
+    <title>CoEdit Studio</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%2318181A'/%3E%3Cpath d='M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z' fill='%23FFFFFF'/%3E%3Cpath d='M74 52L98 64L74 76V52Z' fill='%23FFFFFF'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- Window frame strip: sits ABOVE the app so OS controls never overlap the sidebar -->
+    <header id="windowChrome" class="window-chrome">
+      <span class="window-chrome-title">CoEdit Studio</span>
+      <div id="winControls" class="win-controls hidden">
+        <button id="winMinBtn" class="icon-btn" aria-label="Minimize">—</button>
+        <button id="winMaxBtn" class="icon-btn" aria-label="Maximize">□</button>
+        <button id="winCloseBtn" class="icon-btn danger" aria-label="Close">✕</button>
+      </div>
+    </header>
+
+    <div id="app" class="app-shell">
+      <!-- Chat-canvas-only drag & drop highlight -->
+      <div id="dropCurtain" class="drop-curtain hidden" aria-hidden="true">
+        <div class="drop-center-frame">
+          <div id="dropPill" class="drop-pill glass">Drop to attach</div>
+          <div id="dropHint" class="drop-hint">Files stay in the composer until you send</div>
+        </div>
+      </div>
+
+      <!-- LEFT SIDEBAR -->
+      <aside id="leftSidebar" class="sidebar" aria-label="Projects">
+        <!-- Collapsed rail -->
+        <div class="sidebar-rail" id="sidebarRail">
+          <div class="rail-top">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 128 128" width="18" height="18">
+                <rect width="128" height="128" rx="30" fill="currentColor" />
+                <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="var(--bg-raised)" />
+                <path d="M74 52L98 64L74 76V52Z" fill="var(--bg-raised)" />
+              </svg>
+            </span>
+          </div>
+          <button class="rail-btn" id="railNewBtn" aria-label="New project" title="New project (⌘N)"></button>
+          <button class="rail-btn" id="railSearchBtn" aria-label="Search projects" title="Search projects (⌘K)"></button>
+          <div class="rail-divider" aria-hidden="true"></div>
+          <div id="railProjects" class="rail-projects" aria-label="Projects"></div>
+        </div>
+
+        <!-- Full sidebar -->
+        <div class="sidebar-full" id="sidebarFull">
+          <div class="top-drag-row sidebar-head">
+            <div class="brand">
+              <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 128 128" width="18" height="18">
+                  <rect width="128" height="128" rx="30" fill="currentColor" />
+                  <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="var(--bg-raised)" />
+                  <path d="M74 52L98 64L74 76V52Z" fill="var(--bg-raised)" />
+                </svg>
+              </span>
+              <span class="brand-name">CoEdit</span>
+            </div>
+          </div>
+
+          <div class="sidebar-actions">
+            <button id="newProjectBtn" class="btn btn-primary full-width new-project-btn">
+              <span class="btn-label">New project</span>
+              <kbd class="kbd on-primary" data-kbd="n">⌘N</kbd>
+            </button>
+            <button type="button" class="search-row" id="searchRowBtn" aria-label="Search projects">
+              <span class="search-icon" aria-hidden="true"></span>
+              <span class="search-placeholder" id="searchPlaceholder">Search projects…</span>
+              <kbd class="kbd" data-kbd="k">⌘K</kbd>
+            </button>
+          </div>
+
+          <nav id="projectList" class="project-list" aria-label="Projects and chat history"></nav>
+
+          <div class="sidebar-dock">
+            <button id="readinessPillBtn" class="dock-row readiness-row" title="Review apps & permissions">
+              <span id="readinessDot" class="status-dot yellow"></span>
+              <span id="readinessLabel">Checking machine…</span>
+              <span class="chev" aria-hidden="true"></span>
+            </button>
+            <button id="openSettingsBtn" class="dock-row ghost" title="Settings (⌘,)">
+              <span class="dock-ico" id="settingsIco" aria-hidden="true"></span>
+              <span>Settings</span>
+              <kbd class="kbd dock-kbd" data-kbd=",">⌘,</kbd>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- CENTER PANE -->
+      <main id="centerPane" class="center-pane">
+        <!-- Conversation-state wall mark: the transparent letter mark, centred behind the chat -->
+        <div id="canvasWatermark" class="canvas-watermark hidden" aria-hidden="true">
+          <svg viewBox="30 24 74 80" width="100%" height="100%" focusable="false">
+            <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="currentColor" />
+            <path d="M74 52L98 64L74 76V52Z" fill="currentColor" />
+          </svg>
+        </div>
+
+        <header class="topbar">
+          <div class="topbar-left">
+            <button id="toggleLeftBtn" class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar (⌘B)"></button>
+            <h1 id="activeProjectTitle" class="project-title"></h1>
+            <span id="activePhaseChip" class="phase-chip hidden"></span>
+          </div>
+          <div class="topbar-right">
+            <button id="thinkingToggleBtn" class="btn btn-ghost btn-sm thinking-toggle" aria-pressed="false" title="Show thinking (⌘O)">
+              <span class="ico" id="thinkingIco" aria-hidden="true"></span>
+              <span class="hide-narrow">Thinking</span>
+              <kbd class="kbd" data-kbd="o">⌘O</kbd>
+            </button>
+            <label class="driver-select-wrap" title="AI agent engine driving this session">
+              <span class="sr-only">Active CLI agent</span>
+              <select id="cliDriverSelect" class="driver-select" aria-label="Active CLI Agent">
+                <option value="agy">agy</option>
+                <option value="opencode">opencode</option>
+                <option value="claude">claude</option>
+                <option value="codex">codex</option>
+                <option value="gemini">gemini</option>
+              </select>
+            </label>
+            <button id="toggleRightBtn" class="icon-btn" aria-label="Hide Studio panel" title="Hide Studio panel (⌘\\)"></button>
+          </div>
+        </header>
+
+        <section id="stageScroll" class="stage-scroll" aria-live="polite">
+          <div id="homeState" class="home-state">
+            <div class="home-lockup">
+              <!-- Letter mark above COEDIT, both set into the wall; hero copy below -->
+              <div class="home-brand">
+                <span class="home-logo" aria-hidden="true">
+                  <svg viewBox="30 24 74 80" width="100%" height="100%" focusable="false">
+                    <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="currentColor" />
+                    <path d="M74 52L98 64L74 76V52Z" fill="currentColor" />
+                  </svg>
+                </span>
+                <div id="coeditWordmark" class="home-wordmark" aria-hidden="true">COEDIT</div>
+              </div>
+              <div class="hero-copy">
+                <p class="hero-main">Drop clips, images, audio anywhere — or just tell me what you're making.</p>
+                <p class="hero-sub">Video, images, audio, 3D models, briefs · paste or drop any files</p>
+                <div class="chip-row">
+                  <button class="chip-btn" data-prompt="Create a quick 5-second test video with bold title text on a dark canvas and run Vision QC so I can verify CoEdit works on my computer.">5-sec beta check</button>
+                  <button class="chip-btn" data-prompt="Make a 15-second dark, futuristic 9:16 product reel with beat drops and bold captions.">Reel</button>
+                  <button class="chip-btn" data-prompt="Design a clean high-contrast social poster and matching 9:16 launch cover.">Poster</button>
+                  <button class="chip-btn" data-prompt="Stage a 3D product shot in Blender with moody rim lighting and a smooth reveal camera move.">3D product shot</button>
+                  <button class="chip-btn" data-prompt="Design an eye-catching 16:9 YouTube thumbnail with a crisp focal subject and a 3-word hook.">Thumbnail</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="conversationStage" class="conversation-stage hidden">
+            <div id="fileRibbon" class="file-ribbon hidden"></div>
+            <div id="messageList" class="message-list"></div>
+          </div>
+        </section>
+
+        <button id="jumpLatestBtn" class="jump-latest glass hidden">Jump to latest ↓</button>
+
+        <footer class="composer-region">
+          <div id="busyBarWrap" class="busy-wrap hidden">
+            <div class="busy-bar-track"><div class="busy-bar-fill"></div></div>
+            <span id="busyStatusLabel" class="busy-label">Working…</span>
+          </div>
+
+          <div id="composerBox" class="composer">
+            <div id="attachmentTiles" class="attachment-tiles hidden"></div>
+            <textarea id="promptInput" rows="1" placeholder="Describe what you want…" aria-label="Message"></textarea>
+            <div class="composer-controls">
+              <div class="composer-left">
+                <button id="attachBtn" class="icon-btn" aria-label="Attach files" title="Attach clips, images, audio, or 3D assets"></button>
+                <details id="consoleDrawer" class="console-drawer">
+                  <summary title="Console & project shell"><span class="ico" id="consoleIco" aria-hidden="true"></span><span>Shell</span></summary>
+                  <div class="console-pop glass" role="group" aria-label="Project shell">
+                    <div class="console-head">
+                      <span class="eyebrow">PROJECT SHELL</span>
+                      <span class="console-cwd">runs inside the active project folder</span>
+                    </div>
+                    <pre id="consoleLog" class="console-log"></pre>
+                    <div class="console-input-row">
+                      <input id="consoleCmdInput" type="text" placeholder="Run a shell command…" aria-label="Shell command" />
+                      <button id="consoleRunBtn" class="btn btn-secondary btn-sm">Run</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+              <div class="composer-right">
+                <button id="midModeToggle" type="button" class="btn btn-ghost btn-sm hidden" title="Choose whether sending while working interrupts immediately or queues next">Steer now</button>
+                <button id="abortBtn" class="btn btn-secondary btn-sm hidden" aria-label="Stop running turn">
+                  <span class="stop-square" aria-hidden="true"></span> Stop
+                </button>
+                <button id="sendBtn" class="send-btn" disabled aria-label="Send message" title="Send (Enter)"></button>
+              </div>
+            </div>
+          </div>
+        </footer>
+      </main>
+
+      <!-- RIGHT PANEL: STUDIO (lean: session + overview only) -->
+      <aside id="rightPanel" class="studio" aria-label="Studio">
+        <div class="top-drag-row studio-head">
+          <span class="eyebrow">STUDIO</span>
+        </div>
+
+        <div class="studio-scroll" id="studioScroll">
+          <section id="sessionSection" class="studio-section hidden" aria-label="Session">
+            <details open>
+              <summary class="section-summary">
+                <span class="eyebrow">SESSION</span>
+                <span class="section-meta" id="sessionPhaseBadge">intake</span>
+              </summary>
+              <div id="sessionStepper" class="stepper"></div>
+              <div id="sessionAssets" class="session-assets"></div>
+            </details>
+          </section>
+
+          <section id="overviewSection" class="studio-section hidden" aria-label="Overview">
+            <div class="section-summary static">
+              <span class="eyebrow">IN USE</span>
+              <span class="section-meta" id="overviewMeta"></span>
+            </div>
+            <div id="studioSummary" class="studio-summary"></div>
+          </section>
+
+          <section id="workersGroup" class="studio-section sub-block hidden" aria-label="Active workers">
+            <div class="sub-heading">WORKERS &amp; GUI LOCK</div>
+            <div id="workersList"></div>
+          </section>
+        </div>
+      </aside>
+
+      <!-- Collapsed Studio rail -->
+      <aside id="rightRail" class="studio-rail" aria-label="Studio status rail">
+        <div class="rail-status" id="railStatus"></div>
+      </aside>
+
+      <!-- Resize handle for Studio panel -->
+      <div id="studioResizer" class="studio-resizer" role="separator" aria-orientation="vertical" aria-label="Resize Studio panel"></div>
+    </div>
+
+    <!-- BIG SETTINGS SCREEN -->
+    <dialog id="settingsDialog" class="settings-dialog" aria-label="CoEdit Settings">
+      <div class="settings-shell">
+        <header class="settings-header">
+          <div class="settings-title-wrap">
+            <span class="eyebrow">COEDIT</span>
+            <h2 class="settings-title">Settings</h2>
+          </div>
+          <button id="closeSettingsBtn" class="icon-btn" aria-label="Close settings" title="Close (Esc)">
+            <span class="ico" data-ico="x"></span>
+          </button>
+        </header>
+
+        <div class="settings-layout">
+          <nav class="settings-nav" id="settingsNav" aria-label="Settings sections">
+            <button type="button" class="settings-nav-item active" data-settings-tab="appearance">
+              <span class="nav-ico" data-ico="settings"></span><span>Appearance</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="servers">
+              <span class="nav-ico" data-ico="cpu"></span><span>MCP servers</span>
+              <span class="nav-meta" id="settingsServersCount"></span>
+            </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="apps">
+              <span class="nav-ico" data-ico="shield"></span><span>Apps &amp; permissions</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="skills">
+              <span class="nav-ico" data-ico="sparkle"></span><span>Skills</span>
+              <span class="nav-meta" id="settingsSkillsCount"></span>
+            </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="qa">
+              <span class="nav-ico" data-ico="check-circle"></span><span>QA log</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="ai">
+              <span class="nav-ico" data-ico="wrench"></span><span>AI &amp; runtimes</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="workspace">
+              <span class="nav-ico" data-ico="folder"></span><span>Workspace</span>
+            </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="about">
+              <span class="nav-ico" data-ico="info"></span><span>Tour &amp; guide</span>
+            </button>
+          </nav>
+
+          <div class="settings-content" id="settingsContent">
+            <!-- Appearance -->
+            <section class="settings-pane" data-settings-pane="appearance">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">Appearance</h3>
+                  <p class="settings-pane-desc">Theme and surface effects for the CoEdit window.</p>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-label">Theme</div>
+                <div class="segmented settings-segmented" id="themeSegmented" role="group" aria-label="Theme">
+                  <button type="button" class="seg-btn" data-theme-choice="system">System</button>
+                  <button type="button" class="seg-btn" data-theme-choice="light">Light</button>
+                  <button type="button" class="seg-btn" data-theme-choice="dark">Dark</button>
+                </div>
+                <div class="settings-hint" id="themeHint">Follows your operating system.</div>
+              </div>
+              <div class="settings-card">
+                <label class="settings-toggle-row">
+                  <span>
+                    <span class="settings-label">Translucent layers</span>
+                    <span class="settings-hint">Frosted popovers, palette and tour cards. Turns off with Reduce Transparency.</span>
+                  </span>
+                  <span class="switch"><input type="checkbox" id="glassToggle" checked /><span class="switch-track"></span></span>
+                </label>
+              </div>
+            </section>
+
+            <!-- MCP servers -->
+            <section class="settings-pane hidden" data-settings-pane="servers">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">MCP servers</h3>
+                  <p class="settings-pane-desc">Controllers for the local tool servers CoEdit uses. Turn one off to keep it out of your sessions.</p>
+                </div>
+                <div class="settings-pane-actions">
+                  <span class="section-meta" id="toolingCountsMeta">—</span>
+                  <button type="button" id="refreshToolingBtn" class="btn btn-secondary btn-sm">
+                    <span class="ico" data-ico="refresh"></span><span>Rescan</span>
+                  </button>
+                </div>
+              </div>
+              <div id="serversList" class="servers-list"></div>
+            </section>
+
+            <!-- Apps & permissions -->
+            <section class="settings-pane hidden" data-settings-pane="apps">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">Apps &amp; permissions</h3>
+                  <p class="settings-pane-desc">What's installed on this machine, and which apps CoEdit is allowed to drive.</p>
+                </div>
+                <div class="settings-pane-actions">
+                  <span class="section-meta" id="machineSummaryMeta">—</span>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="sub-heading" style="margin-top:0">CREATIVE APPS</div>
+                <div id="appsList" class="apps-list"></div>
+              </div>
+              <div class="settings-card">
+                <div class="sub-heading" style="margin-top:0">APP PERMISSIONS</div>
+                <div id="consentList" class="consent-list"></div>
+                <p class="micro-note">Revoke any permission at any time. CoEdit never acts on an app without one.</p>
+              </div>
+            </section>
+
+            <!-- Skills -->
+            <section class="settings-pane hidden" data-settings-pane="skills">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">Skills</h3>
+                  <p class="settings-pane-desc">Creative playbooks loaded into every session, grouped by domain.</p>
+                </div>
+                <div class="settings-pane-actions">
+                  <span class="section-meta" id="skillsCountMeta">—</span>
+                </div>
+              </div>
+              <div class="skill-search-row">
+                <span class="search-icon sm" aria-hidden="true"></span>
+                <input id="skillSearchInput" type="search" placeholder="Filter skills & domains…" aria-label="Filter skills" />
+              </div>
+              <div id="domainsList" class="domain-list"></div>
+            </section>
+
+            <!-- QA log -->
+            <section class="settings-pane hidden" data-settings-pane="qa">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">QA log</h3>
+                  <p class="settings-pane-desc">The latest automatic checks CoEdit ran on your frames, audio and formats.</p>
+                </div>
+                <div class="settings-pane-actions">
+                  <span class="section-meta" id="qaCountMeta">0</span>
+                </div>
+              </div>
+              <div id="qaLogList" class="qa-log-list settings-card">
+                <p class="muted-line">Nothing checked yet.</p>
+              </div>
+            </section>
+
+            <!-- AI & runtimes -->
+            <section class="settings-pane hidden" data-settings-pane="ai">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">AI &amp; runtimes</h3>
+                  <p class="settings-pane-desc">Optional API keys and CoEdit-managed tools. Everything is stored locally on this machine.</p>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-label-row">
+                  <span class="settings-label">Gemini API key</span>
+                  <span class="consent-status off" id="geminiKeyBadge">NOT SET</span>
+                </div>
+                <div class="console-input-row">
+                  <input
+                    id="geminiKeyInput"
+                    type="password"
+                    placeholder="AIza… (stored locally)"
+                    aria-label="Gemini API key"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button type="button" id="saveGeminiKeyBtn" class="btn btn-secondary btn-sm">Save</button>
+                  <button type="button" id="clearGeminiKeyBtn" class="btn btn-ghost btn-sm hidden">Clear</button>
+                </div>
+                <div class="settings-hint">Used for NanoBanana images, Veo/Omni video &amp; TTS. Saved locally in .coedit/secrets.env.</div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-label-row">
+                  <span class="settings-label">Managed runtimes</span>
+                  <span class="consent-status off" id="toolchainStatusBadge">CHECKING</span>
+                </div>
+                <div class="settings-hint" id="toolchainHintText">Self-contained Node, uv, FFmpeg &amp; CLIs under ~/.coedit/tools.</div>
+                <button type="button" id="manageToolchainBtn" class="btn btn-secondary btn-sm" style="margin-top:8px">Install or update runtimes…</button>
+              </div>
+            </section>
+
+            <!-- Workspace -->
+            <section class="settings-pane hidden" data-settings-pane="workspace">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">Workspace</h3>
+                  <p class="settings-pane-desc">Where CoEdit keeps projects, renders, skills and local state.</p>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-label">Workspace folder</div>
+                <div class="settings-path mono" id="workspacePath">—</div>
+                <button id="changeWorkspaceBtn" class="btn btn-secondary btn-sm">Change workspace folder…</button>
+              </div>
+            </section>
+
+            <!-- Tour & guide -->
+            <section class="settings-pane hidden" data-settings-pane="about">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">Tour &amp; guide</h3>
+                  <p class="settings-pane-desc">Replay the first-run tour or read the short version any time.</p>
+                </div>
+              </div>
+              <div class="settings-card settings-link-card">
+                <button id="settingsTourBtn" class="menu-row-btn"><span class="ico" data-ico="sparkle"></span><span>Run the setup tour again</span></button>
+                <div class="settings-divider"></div>
+                <button id="settingsDocsBtn" class="menu-row-btn"><span class="ico" data-ico="info"></span><span>How CoEdit works</span></button>
+                <div class="settings-divider"></div>
+                <button id="copyDiagnosticsBtn" class="menu-row-btn"><span class="ico" data-ico="copy"></span><span>Copy sanitized diagnostics report</span></button>
+              </div>
+              <div class="settings-hint mono" id="appVersionMeta">CoEdit Studio</div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- COMMAND PALETTE -->
+    <div id="commandPalette" class="palette-backdrop hidden">
+      <div class="palette glass" role="dialog" aria-label="Command palette">
+        <div class="palette-input-row">
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="paletteInput" type="text" placeholder="Search projects and commands…" aria-label="Search projects and commands" autocomplete="off" />
+          <kbd class="kbd">esc</kbd>
+        </div>
+        <div id="paletteList" class="palette-list" role="listbox"></div>
+      </div>
+    </div>
+
+    <!-- TOASTS -->
+    <div id="toastHost" class="toast-host" aria-live="polite"></div>
+
+    <!-- ONBOARDING FLOW -->
+    <dialog id="onboardingDialog" class="onboarding-dialog" aria-label="CoEdit setup">
+      <div class="onboarding-card">
+        <div class="onboarding-top">
+          <span class="onboarding-brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 128 128" width="16" height="16">
+                <rect width="128" height="128" rx="30" fill="currentColor" />
+                <path d="M36 42C36 35.4 41.4 30 48 30H88V46H52V82H88V98H48C41.4 98 36 92.6 36 86V42Z" fill="var(--bg-base)" />
+                <path d="M74 52L98 64L74 76V52Z" fill="var(--bg-base)" />
+              </svg>
+            </span>
+            <span class="brand-name">CoEdit</span>
+          </span>
+          <span class="step-count mono" id="onboardingStepCount">1 / 5</span>
+        </div>
+        <div class="step-progress" id="onboardingStepsBar" aria-hidden="true"></div>
+        <div id="onboardingBody" class="onboarding-body"></div>
+      </div>
+    </dialog>
+
+    <!-- TOUR SPOTLIGHT OVERLAY -->
+    <div id="tourOverlay" class="tour-overlay hidden" aria-hidden="true">
+      <div id="tourSpotlight" class="tour-spotlight"></div>
+      <div id="tourTip" class="tour-tip glass" role="dialog" aria-label="Setup tour">
+        <div class="tour-tip-top">
+          <span class="mono tour-step-count" id="tourStepCount">1 / 4</span>
+          <span class="eyebrow" id="tourEyebrow">TOUR</span>
+        </div>
+        <h3 class="tour-title" id="tourTitle"></h3>
+        <p class="tour-body" id="tourBody"></p>
+        <div class="tour-actions">
+          <button id="tourSkipBtn" class="btn btn-ghost btn-sm">Skip tour</button>
+          <button id="tourNextBtn" class="btn btn-primary btn-sm">Next</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- GUIDE DIALOG -->
+    <dialog id="guideDialog" class="guide-dialog" aria-label="How CoEdit works">
+      <div class="guide-card">
+        <div class="eyebrow">HOW IT WORKS</div>
+        <h2 class="screen-title">Describe it like you'd tell a friend.</h2>
+        <p class="body-muted">No resolution, codec, or bitrate talk. CoEdit asks a few plain questions, shows you a preview, and checks its own work before delivering.</p>
+        <ul class="guide-list">
+          <li><strong>Projects live on the left.</strong> Every chat becomes a saved project folder with inputs, previews, and final exports.</li>
+          <li><strong>Drop files on the chat canvas.</strong> They stay in the composer until you send — add more or remove any before starting.</li>
+          <li><strong>You approve twice.</strong> Once on the brief, once on the mid-way preview — before any heavy render.</li>
+          <li><strong>Settings holds the switches.</strong> MCP servers, skills, apps, permissions, QA and runtimes live in the Settings screen (⌘,).</li>
+        </ul>
+        <div class="dialog-actions">
+          <button id="closeGuideBtn" class="btn btn-primary">Got it</button>
+        </div>
+      </div>
+    </dialog>
+
+    <input
+      id="hiddenFileInput"
+      type="file"
+      multiple
+      class="hidden"
+      accept="video/*,image/*,audio/*,.glb,.gltf,.obj,.fbx,.stl,.txt,.md,.srt,.ass,.vtt,.json,.fcpxml,.otio"
+    />
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

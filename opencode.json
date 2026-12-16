@@ -1,0 +1,51 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["AGENTS.md"],
+  "mcp": {
+    "coedit-bootstrap": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_bootstrap"],
+      "enabled": true
+    },
+    "coedit-media": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_media"],
+      "enabled": true
+    },
+    "coedit-vision": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_vision"],
+      "enabled": true
+    },
+    "coedit-blender": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_blender"],
+      "enabled": true
+    },
+    "coedit-capcut": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_capcut"],
+      "enabled": true
+    },
+    "coedit-adobe": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_adobe"],
+      "enabled": true
+    },
+    "coedit-resolve": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_resolve"],
+      "enabled": true
+    },
+    "coedit-pc-control": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_pc_control"],
+      "enabled": true
+    },
+    "coedit-genai": {
+      "type": "local",
+      "command": ["node", "scripts/run_mcp.mjs", "coedit_genai"],
+      "enabled": true
+    }
+  }
+}

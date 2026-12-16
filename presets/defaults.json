@@ -1,0 +1,55 @@
+{
+  "name": "starter-presets",
+  "description": "Minimal high-taste defaults for 9:16 captions, color looks, and audio loudness. User preferences override per project.",
+  "captions": {
+    "bold-9x16": {
+      "font": "Montserrat-Bold",
+      "font_size": 58,
+      "primary_colour": "&H00FFFFFF",
+      "outline_colour": "&H00000000",
+      "outline": 4,
+      "shadow": 2,
+      "alignment": 2,
+      "margin_v": 420
+    },
+    "neon-pop": {
+      "font": "Montserrat-ExtraBold",
+      "font_size": 62,
+      "primary_colour": "&H0000FFFF",
+      "outline_colour": "&H00120820",
+      "outline": 5,
+      "shadow": 3,
+      "alignment": 2,
+      "margin_v": 430
+    },
+    "minimal-cinema": {
+      "font": "Inter-Medium",
+      "font_size": 44,
+      "primary_colour": "&H00F2F2F2",
+      "outline_colour": "&H80000000",
+      "outline": 2,
+      "shadow": 1,
+      "alignment": 2,
+      "margin_v": 220
+    }
+  },
+  "color_looks": {
+    "warm-cinema": {
+      "ffmpeg_vf": "eq=contrast=1.08:saturation=1.12:brightness=0.01,colorbalance=rs=0.04:gs=0.01:bs=-0.04:rh=0.03:bh=-0.03"
+    },
+    "crisp-clean": {
+      "ffmpeg_vf": "eq=contrast=1.06:saturation=1.05:gamma=1.02,unsharp=5:5:0.45:5:5:0.0"
+    },
+    "cyber-contrast": {
+      "ffmpeg_vf": "eq=contrast=1.16:saturation=1.22:brightness=-0.02,colorbalance=rs=-0.03:gs=0.01:bs=0.06:rm=-0.02:bm=0.05"
+    },
+    "soft-pastel": {
+      "ffmpeg_vf": "eq=contrast=0.96:saturation=0.92:brightness=0.03:gamma=1.05"
+    }
+  },
+  "audio_targets": {
+    "social-reels": { "lufs": -14.0, "true_peak": -1.0, "lra": 7.0, "music_duck_db": -12.0 },
+    "ad-punchy": { "lufs": -12.0, "true_peak": -1.0, "lra": 5.0, "music_duck_db": -14.0 },
+    "web-balanced": { "lufs": -16.0, "true_peak": -1.5, "lra": 9.0, "music_duck_db": -10.0 }
+  }
+}

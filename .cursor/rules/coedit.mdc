@@ -1,0 +1,8 @@
+---
+description: CoEdit Creative Director & App Automation Rules
+globs:
+alwaysApply: true
+---
+
+Follow the workflow, consent gates, sanctioned-only app integration policy, mid-way preview checkpoint, and Vision QA requirements defined in `AGENTS.md`.
+Skills live in `.agents/skills/*/SKILL.md` and MCP servers are configured in `.cursor/mcp.json`.

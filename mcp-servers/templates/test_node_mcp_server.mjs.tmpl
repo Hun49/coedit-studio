@@ -1,0 +1,33 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../../..");
+
+test("__MODULE_NAME__ stdio MCP handshake and healthcheck", async () => {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(__dirname, "server.mjs")],
+    env: { ...process.env, COEDIT_ROOT: repoRoot },
+  });
+  const client = new Client({ name: "coedit-smoke-test", version: "0.1.0" });
+  await client.connect(transport);
+  try {
+    const listed = await client.listTools();
+    const names = listed.tools.map((t) => t.name);
+    assert.ok(names.includes("healthcheck"), `Missing healthcheck in ${names.join(", ")}`);
+    assert.ok(names.includes("inspect_app_state"), `Missing inspect_app_state in ${names.join(", ")}`);
+    for (const name of names) {
+      assert.ok(name.length <= 42, `Tool name '${name}' exceeds 42 chars`);
+    }
+    const res = await client.callTool({ name: "healthcheck", arguments: {} });
+    const parsed = JSON.parse(res.content[0].text);
+    assert.equal(parsed.ok, true);
+  } finally {
+    await transport.close();
+  }
+});

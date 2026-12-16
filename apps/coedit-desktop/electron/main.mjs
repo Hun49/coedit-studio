@@ -1,0 +1,702 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { syncPackagedStudioBundle } from "./bundleSync.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(__dirname, "..");
+const repoDevRoot = path.resolve(appRoot, "..", "..");
+
+function hasRedirectedHome() {
+  return Boolean(
+    process.env.HOME &&
+      process.platform !== "win32" &&
+      path.resolve(process.env.HOME) !== path.resolve(app.getPath("home"))
+  );
+}
+
+if (process.env.COEDIT_USER_DATA) {
+  app.setPath("userData", path.resolve(process.env.COEDIT_USER_DATA));
+} else if (hasRedirectedHome()) {
+  app.setPath("userData", path.join(process.env.HOME, ".coedit-desktop-data"));
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
+function resolveEngineRoot() {
+  if (app.isPackaged) {
+    return path.join(app.getAppPath(), ".bundle");
+  }
+  return repoDevRoot;
+}
+
+function resolveResourcesRoot() {
+  if (app.isPackaged) {
+    return process.resourcesPath;
+  }
+  return repoDevRoot;
+}
+
+function ensurePackagedStudioWorkspace(workspaceDir) {
+  const bundleDir = path.join(resolveResourcesRoot(), "studio-bundle");
+  try {
+    syncPackagedStudioBundle(bundleDir, workspaceDir);
+  } catch (err) {
+    console.error("[coedit-desktop] Failed to sync packaged workspace bundle:", err?.message || err);
+  }
+}
+
+function resolveDefaultWorkspace() {
+  if (process.env.COEDIT_ROOT) {
+    const resolved = path.resolve(process.env.COEDIT_ROOT);
+    mkdirSync(resolved, { recursive: true });
+    if (app.isPackaged) ensurePackagedStudioWorkspace(resolved);
+    return resolved;
+  }
+  const settingsFile = path.join(app.getPath("userData"), "coedit-shell.json");
+  if (existsSync(settingsFile)) {
+    try {
+      const cfg = JSON.parse(readFileSync(settingsFile, "utf8"));
+      if (cfg.workspaceRoot && existsSync(cfg.workspaceRoot)) {
+        ensurePackagedStudioWorkspace(cfg.workspaceRoot);
+        return cfg.workspaceRoot;
+      }
+    } catch {}
+  }
+  if (!app.isPackaged && existsSync(path.join(repoDevRoot, "AGENTS.md"))) {
+    return repoDevRoot;
+  }
+  const fallbackBase = hasRedirectedHome()
+    ? path.join(process.env.HOME, "Documents")
+    : app.getPath("documents");
+  const fallback = path.join(fallbackBase, "CoEdit-Studio");
+  mkdirSync(fallback, { recursive: true });
+  ensurePackagedStudioWorkspace(fallback);
+  return fallback;
+}
+
+function saveWorkspacePreference(workspaceRoot) {
+  try {
+    mkdirSync(app.getPath("userData"), { recursive: true });
+    writeFileSync(
+      path.join(app.getPath("userData"), "coedit-shell.json"),
+      JSON.stringify({ workspaceRoot }, null, 2)
+    );
+  } catch {}
+}
+
+let mainWindow = null;
+let engineInstance = null;
+
+async function startBackendEngine() {
+  const engineRoot = resolveEngineRoot();
+  const engineEntry = path.join(engineRoot, "services", "coedit-engine", "src", "server.mjs");
+  const uiDir = path.join(appRoot, "renderer");
+  const coeditRoot = resolveDefaultWorkspace();
+  const { createCoeditEngine } = await import(pathToFileURL(engineEntry).href);
+  engineInstance = await createCoeditEngine({
+    coeditRoot,
+    port: 0,
+    uiDir,
+  });
+  return engineInstance;
+}
+
+function createWindow(engine) {
+  const isMac = process.platform === "darwin";
+  const headlessTest =
+    process.env.COEDIT_ELECTRON_SMOKE === "1" ||
+    process.env.COEDIT_ELECTRON_RUNTIME_TEST === "1";
+  mainWindow = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 1024,
+    minHeight: 700,
+    show: !headlessTest,
+    backgroundColor: "#101011",
+    titleBarStyle: isMac ? "hiddenInset" : "hidden",
+    ...(isMac ? { trafficLightPosition: { x: 16, y: 12 } } : {}),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+
+  // Restrict external navigation inside the desktop shell
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("https://") || url.startsWith("http://localhost") || url.startsWith("http://127.0.0.1")) {
+      shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+  mainWindow.webContents.on("will-navigate", (ev, targetUrl) => {
+    const allowedPrefix = process.env.COEDIT_UI_URL || engine.url;
+    try {
+      if (new URL(targetUrl).origin !== new URL(allowedPrefix).origin) {
+        ev.preventDefault();
+      }
+    } catch {
+      ev.preventDefault();
+    }
+  });
+
+  const consoleErrors = [];
+  mainWindow.webContents.on("console-message", (_ev, level, message) => {
+    if (level >= 2) consoleErrors.push(message);
+  });
+  mainWindow.webContents.on("preload-error", (_ev, preloadPath, err) => {
+    consoleErrors.push(`preload-error(${preloadPath}): ${err?.message || err}`);
+  });
+
+  const targetUrl = process.env.COEDIT_UI_URL || `${engine.url}/`;
+  mainWindow.loadURL(targetUrl);
+
+  if (process.env.COEDIT_ELECTRON_RUNTIME_TEST === "1") {
+    mainWindow.webContents.once("did-finish-load", async () => {
+      try {
+        const runtime = await mainWindow.webContents.executeJavaScript(
+          `(async () => {
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            const waitUntil = async (fn, timeout = 8000) => {
+              const deadline = Date.now() + timeout;
+              while (Date.now() < deadline) {
+                const v = await fn();
+                if (v) return v;
+                await sleep(80);
+              }
+              return null;
+            };
+            await waitUntil(() => {
+              const cnt = document.getElementById("serversList")?.children?.length || 0;
+              const rText = document.getElementById("readinessLabel")?.textContent || "";
+              return cnt >= 9 && rText && rText !== "Checking machine…";
+            }, 10000);
+
+            if (document.getElementById("onboardingDialog")?.open) {
+              document.querySelector('[data-ob="skip-first"]')?.click();
+              await sleep(120);
+            }
+
+            // Topbar CLI selector persistence
+            const cliSel = document.getElementById("cliDriverSelect");
+            cliSel.value = "opencode";
+            cliSel.dispatchEvent(new Event("change", { bubbles: true }));
+            await sleep(250);
+
+            // Open Settings
+            document.getElementById("openSettingsBtn")?.click();
+            const settingsOpened = Boolean(document.getElementById("settingsDialog")?.open);
+
+            // 1. Appearance tab
+            document.querySelector('[data-theme-choice="dark"]')?.click();
+            const darkThemeApplied = document.documentElement.dataset.theme === "dark";
+            const glassToggle = document.getElementById("glassToggle");
+            glassToggle.click();
+            const glassTurnedOff = document.documentElement.dataset.glass === "off";
+
+            // 2. MCP servers tab
+            document.querySelector('[data-settings-tab="servers"]')?.click();
+            const mediaDetails = document.querySelector('.server-item[data-server="media"] details.server-details');
+            if (mediaDetails) mediaDetails.open = true;
+            const pcToggle = document.querySelector('[data-server-toggle="pc"]');
+            pcToggle.click();
+            const serverCountAfterOff = await waitUntil(() => {
+              const txt = document.getElementById("settingsServersCount")?.textContent || "";
+              return txt.includes("/") ? txt : null;
+            }, 4000);
+            const mediaKeptOpen = Boolean(document.querySelector('.server-item[data-server="media"] details.server-details')?.open);
+            document.querySelector('[data-server-toggle="pc"]')?.click();
+            const serverCountAfterOn = await waitUntil(() => {
+              const txt = document.getElementById("settingsServersCount")?.textContent || "";
+              return txt && !txt.includes("/") ? txt : null;
+            }, 4000);
+            document.getElementById("refreshToolingBtn")?.click();
+            await sleep(200);
+
+            // 3. Apps & permissions tab
+            document.querySelector('[data-settings-tab="apps"]')?.click();
+            const desktopConsent = document.querySelector('[data-consent-key="all-desktop-apps"]');
+            const initialConsent = Boolean(desktopConsent?.checked);
+            desktopConsent.click();
+            const consentChanged = await waitUntil(() => {
+              const el = document.querySelector('[data-consent-key="all-desktop-apps"]');
+              return el && Boolean(el.checked) !== initialConsent;
+            }, 4000);
+            const appHintBtn = document.querySelector('[data-app-hint]');
+            let appHintOpened = true;
+            let copyTriggered = true;
+            if (appHintBtn) {
+              appHintBtn.click();
+              await sleep(120);
+              appHintOpened = Boolean(document.querySelector('.app-hint code'));
+              const copyBtn = document.querySelector('[data-copy-text]');
+              if (copyBtn) {
+                copyBtn.click();
+                await sleep(80);
+                copyTriggered = copyBtn.textContent?.includes("Copied") ?? true;
+              }
+            }
+
+            // 4. Skills search tab
+            document.querySelector('[data-settings-tab="skills"]')?.click();
+            const skillInput = document.getElementById("skillSearchInput");
+            skillInput.value = "stickman";
+            skillInput.dispatchEvent(new Event("input", { bubbles: true }));
+            await sleep(80);
+            const filteredSkillText = document.getElementById("domainsList")?.textContent || "";
+            skillInput.value = "";
+            skillInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+            // 5. QA log tab
+            document.querySelector('[data-settings-tab="qa"]')?.click();
+            const qaRendered = Boolean(document.getElementById("qaLogList") && document.getElementById("qaCountMeta"));
+            const qaCountText = document.getElementById("qaCountMeta")?.textContent || "0";
+
+            // 6. AI & runtimes tab (Gemini key save + clear)
+            document.querySelector('[data-settings-tab="ai"]')?.click();
+            const geminiInp = document.getElementById("geminiKeyInput");
+            geminiInp.value = "AIzaRuntimeVerifyKey9999";
+            document.getElementById("saveGeminiKeyBtn")?.click();
+            const geminiSetOk = Boolean(await waitUntil(() => document.getElementById("geminiKeyBadge")?.textContent === "SET", 5000));
+            const clearVisible = !document.getElementById("clearGeminiKeyBtn")?.classList.contains("hidden");
+            document.getElementById("clearGeminiKeyBtn")?.click();
+            const geminiClearedOk = Boolean(await waitUntil(() => document.getElementById("geminiKeyBadge")?.textContent === "NOT SET", 5000));
+            const toolchainLabel = document.getElementById("toolchainStatusBadge")?.textContent || "";
+
+            // 7. Workspace tab
+            document.querySelector('[data-settings-tab="workspace"]')?.click();
+            const workspacePathText = document.getElementById("workspacePath")?.textContent || "";
+
+            // 8. Tour & guide tab (version, docs, tour & sanitized diagnostics copy)
+            document.querySelector('[data-settings-tab="about"]')?.click();
+            const versionText = document.getElementById("appVersionMeta")?.textContent || "";
+            document.getElementById("copyDiagnosticsBtn")?.click();
+            const diagCopiedOk = Boolean(
+              await waitUntil(
+                () => document.querySelector("#copyDiagnosticsBtn span")?.textContent === "Copied",
+                4000
+              )
+            );
+            document.getElementById("settingsDocsBtn")?.click();
+            const guideOpened = Boolean(document.getElementById("guideDialog")?.open);
+            document.getElementById("closeGuideBtn")?.click();
+            document.getElementById("openSettingsBtn")?.click();
+            document.querySelector('[data-settings-tab="about"]')?.click();
+            document.getElementById("settingsTourBtn")?.click();
+            const tourReopened = Boolean(document.getElementById("onboardingDialog")?.open);
+            if (tourReopened) document.querySelector('[data-ob="skip-first"]')?.click();
+
+            // Chrome toggles: Thinking + Left/Right panels + Command Palette project search & selection
+            document.getElementById("thinkingToggleBtn")?.click();
+            const thinkingPressed = document.getElementById("thinkingToggleBtn")?.getAttribute("aria-pressed") === "true";
+            document.getElementById("searchRowBtn")?.click();
+            await sleep(80);
+            const paletteOpened = !document.getElementById("commandPalette")?.classList.contains("hidden");
+            const paletteInp = document.getElementById("paletteInput");
+            let paletteSearchMatched = false;
+            let briefApprovedViaUi = false;
+            if (paletteInp) {
+              paletteInp.value = "Cyber Sneaker";
+              paletteInp.dispatchEvent(new Event("input", { bubbles: true }));
+              await sleep(60);
+              const firstItem = document.querySelector("#paletteList [data-palette-idx]");
+              paletteSearchMatched = Boolean(firstItem && firstItem.textContent.includes("Cyber Sneaker"));
+              if (firstItem) {
+                firstItem.click();
+                const gateBtn = await waitUntil(() => document.querySelector('[data-gate-approve="brief_approved"]'), 4000);
+                if (gateBtn) {
+                  gateBtn.click();
+                  briefApprovedViaUi = Boolean(
+                    await waitUntil(() => document.querySelector(".gate-card.approved"), 5000)
+                  );
+                }
+              }
+            } else {
+              window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            }
+
+            // Composer file attach tile + remove + quick-chip prompt enable
+            const dt = new DataTransfer();
+            dt.items.add(new File(["sample brief notes"], "clip_brief.txt", { type: "text/plain" }));
+            const fileInp = document.getElementById("hiddenFileInput");
+            let attachmentTileRendered = false;
+            let attachmentRemovedOk = false;
+            if (fileInp) {
+              fileInp.files = dt.files;
+              fileInp.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(60);
+              const tileTxt = document.getElementById("attachmentTiles")?.textContent || "";
+              attachmentTileRendered = tileTxt.includes("clip_brief.txt") && !document.getElementById("attachmentTiles")?.classList.contains("hidden");
+              document.querySelector("[data-att-remove]")?.click();
+              await sleep(40);
+              attachmentRemovedOk = Boolean(document.getElementById("attachmentTiles")?.classList.contains("hidden"));
+            }
+
+            const betaChipPresent = Array.from(document.querySelectorAll(".chip-btn")).some((b) =>
+              b.textContent.includes("5-sec beta check")
+            );
+            document.querySelector(".chip-btn")?.click();
+            const composerReady = Boolean(document.getElementById("promptInput")?.value?.length && !document.getElementById("sendBtn")?.disabled);
+
+            // Clicking New project must NOT turn COEDIT wordmark solid white (opacity stays debossed < 0.15)
+            const initialWmOpacity = parseFloat(getComputedStyle(document.getElementById("coeditWordmark")).opacity || "0");
+            document.getElementById("newProjectBtn")?.click();
+            await sleep(420);
+            const newChatWmOpacity = parseFloat(getComputedStyle(document.getElementById("coeditWordmark")).opacity || "0");
+            const externalOpenBlocked = !(await window.coeditDesktop?.openPath?.("/etc/passwd"));
+            const externalRevealBlocked = !(await window.coeditDesktop?.revealInFolder?.("/etc/passwd"));
+            const terminalBtnRemoved = !document.getElementById("openTerminalBtn");
+            const shellDrawerKept = Boolean(document.getElementById("consoleDrawer"));
+
+            // Verify live WebSocket push event delivery in sandboxed Electron renderer
+            document.getElementById("projectList")?.querySelector("[data-slug]")?.click();
+            await sleep(120);
+            const drawer = document.getElementById("consoleDrawer");
+            if (drawer) drawer.open = true;
+            const cmdInp = document.getElementById("consoleCmdInput");
+            if (cmdInp) {
+              cmdInp.value = "echo ws_ok_runtime";
+              document.getElementById("consoleRunBtn")?.click();
+            }
+            const consoleWsStreamOk = Boolean(
+              await waitUntil(() => (document.getElementById("consoleLog")?.textContent || "").includes("ws_ok_runtime"), 5000)
+            );
+            if (drawer) drawer.open = false;
+
+            return {
+              settingsOpened,
+              cliValue: cliSel.value,
+              darkThemeApplied,
+              glassTurnedOff,
+              serverCountAfterOff,
+              mediaKeptOpen,
+              serverCountAfterOn,
+              consentChanged,
+              appHintOpened,
+              copyTriggered,
+              filteredHasStickman: filteredSkillText.includes("coedit-stickman-studio"),
+              qaRendered,
+              qaCountText,
+              geminiSetOk,
+              clearVisible,
+              geminiClearedOk,
+              toolchainLabel,
+              workspacePathText,
+              versionText,
+              diagCopiedOk,
+              guideOpened,
+              tourReopened,
+              thinkingPressed,
+              paletteOpened,
+              paletteSearchMatched,
+              briefApprovedViaUi,
+              attachmentTileRendered,
+              attachmentRemovedOk,
+              betaChipPresent,
+              composerReady,
+              initialWmOpacity,
+              newChatWmOpacity,
+              externalOpenBlocked,
+              externalRevealBlocked,
+              terminalBtnRemoved,
+              shellDrawerKept,
+              consoleWsStreamOk,
+            };
+          })()`
+        );
+        const runtimeOk = Boolean(
+          runtime.settingsOpened &&
+            runtime.cliValue === "opencode" &&
+            runtime.darkThemeApplied &&
+            runtime.glassTurnedOff &&
+            runtime.serverCountAfterOff &&
+            runtime.mediaKeptOpen &&
+            runtime.serverCountAfterOn &&
+            runtime.consentChanged &&
+            runtime.appHintOpened &&
+            runtime.copyTriggered &&
+            runtime.filteredHasStickman &&
+            runtime.qaRendered &&
+            Number(runtime.qaCountText) >= 1 &&
+            runtime.geminiSetOk &&
+            runtime.clearVisible &&
+            runtime.geminiClearedOk &&
+            runtime.workspacePathText &&
+            runtime.versionText.includes("0.5.0-beta.1") &&
+            runtime.diagCopiedOk &&
+            runtime.guideOpened &&
+            runtime.tourReopened &&
+            runtime.thinkingPressed &&
+            runtime.paletteOpened &&
+            runtime.paletteSearchMatched &&
+            runtime.briefApprovedViaUi &&
+            runtime.attachmentTileRendered &&
+            runtime.attachmentRemovedOk &&
+            runtime.betaChipPresent &&
+            runtime.composerReady &&
+            runtime.initialWmOpacity > 0.02 &&
+            runtime.initialWmOpacity < 0.15 &&
+            runtime.newChatWmOpacity > 0.02 &&
+            runtime.newChatWmOpacity < 0.15 &&
+            runtime.externalOpenBlocked &&
+            runtime.externalRevealBlocked &&
+            runtime.terminalBtnRemoved &&
+            runtime.shellDrawerKept &&
+            runtime.consoleWsStreamOk &&
+            consoleErrors.length === 0
+        );
+        console.log(JSON.stringify({ runtimeOk, runtime, consoleErrors }));
+        if (engineInstance) await engineInstance.close();
+        app.exit(runtimeOk ? 0 : 1);
+      } catch (err) {
+        console.error(JSON.stringify({ runtimeOk: false, error: err.message, consoleErrors }));
+        if (engineInstance) await engineInstance.close();
+        app.exit(1);
+      }
+    });
+    mainWindow.webContents.once("did-fail-load", async (_e, code, desc) => {
+      console.error(JSON.stringify({ runtimeOk: false, code, desc }));
+      if (engineInstance) await engineInstance.close();
+      app.exit(1);
+    });
+  } else if (process.env.COEDIT_ELECTRON_SMOKE === "1") {
+    mainWindow.webContents.once("did-finish-load", async () => {
+      try {
+        // Poll briefly until boot() finishes WS connect + /api/tooling + /api/projects
+        const probe = await mainWindow.webContents.executeJavaScript(
+          `(async () => {
+            const deadline = Date.now() + 8000;
+            while (Date.now() < deadline) {
+              const cnt = document.getElementById("serversList")?.children?.length || 0;
+              const rText = document.getElementById("readinessLabel")?.textContent || "";
+              if (cnt >= 9 && rText && rText !== "Checking machine…") break;
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            const hasBridge = Boolean(window.coeditDesktop);
+            const conn = hasBridge ? await window.coeditDesktop.getEngineConnection() : null;
+            const titleText = document.title;
+            const wordmarkVisible = Boolean(document.getElementById("coeditWordmark"));
+            const readinessText = document.getElementById("readinessLabel")?.textContent || "";
+            const onboardingOpen = Boolean(document.getElementById("onboardingDialog")?.open);
+            const serversCount = document.getElementById("serversList")?.children?.length || 0;
+            return {
+              hasBridge,
+              hasToken: Boolean(conn?.token),
+              titleText,
+              wordmarkVisible,
+              readinessText,
+              onboardingOpen,
+              serversCount,
+            };
+          })()`
+        );
+        const smokeOk = Boolean(
+          probe.hasBridge &&
+            probe.hasToken &&
+            probe.wordmarkVisible &&
+            probe.serversCount >= 9 &&
+            consoleErrors.length === 0
+        );
+        console.log(JSON.stringify({ smokeOk, probe, consoleErrors }));
+        if (engineInstance) await engineInstance.close();
+        app.exit(smokeOk ? 0 : 1);
+      } catch (err) {
+        console.error(JSON.stringify({ smokeOk: false, error: err.message, consoleErrors }));
+        if (engineInstance) await engineInstance.close();
+        app.exit(1);
+      }
+    });
+    mainWindow.webContents.once("did-fail-load", async (_e, code, desc) => {
+      console.error(JSON.stringify({ smokeOk: false, code, desc }));
+      if (engineInstance) await engineInstance.close();
+      app.exit(1);
+    });
+  }
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+const BLOCKED_OPEN_EXTS = new Set([
+  ".app", ".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf",
+  ".sh", ".zsh", ".bash", ".command", ".csh", ".msi", ".msp", ".dmg", ".pkg", ".jar", ".scr",
+]);
+
+function resolveAllowedProjectPath(absPath) {
+  if (!engineInstance || typeof absPath !== "string" || !absPath.trim()) return null;
+  const projectsRoot = path.join(engineInstance.getCoeditRoot(), "projects");
+  if (!existsSync(projectsRoot)) return null;
+  try {
+    const realProjects = realpathSync(projectsRoot);
+    const resolved = path.resolve(absPath);
+    if (!existsSync(resolved)) return null;
+    const realTarget = realpathSync(resolved);
+    if (realTarget !== realProjects && !realTarget.startsWith(realProjects + path.sep)) {
+      return null;
+    }
+    return realTarget;
+  } catch {
+    return null;
+  }
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle("coedit:get-engine", () => {
+    if (!engineInstance) return null;
+    return {
+      baseUrl: engineInstance.url,
+      wsUrl: engineInstance.wsUrl,
+      token: engineInstance.token,
+      coeditRoot: engineInstance.getCoeditRoot(),
+    };
+  });
+
+  ipcMain.handle("coedit:pick-media", async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Add media, images, audio, or 3D assets",
+      properties: ["openFile", "multiSelections"],
+      filters: [
+        {
+          name: "Creative Media",
+          extensions: [
+            "mp4", "mov", "webm", "mkv", "avi", "m4v",
+            "png", "jpg", "jpeg", "webp", "gif", "svg",
+            "mp3", "wav", "m4a", "aac", "flac",
+            "glb", "gltf", "obj", "fbx", "stl",
+            "txt", "md", "srt", "ass", "vtt", "json", "fcpxml", "otio",
+          ],
+        },
+        { name: "All Files", extensions: ["*"] },
+      ],
+    });
+    const paths = res.canceled ? [] : res.filePaths;
+    if (paths.length > 0) {
+      engineInstance?.authorizeImportPaths?.(paths);
+    }
+    return paths;
+  });
+
+  ipcMain.on("coedit:authorize-drop-paths", (ev, paths) => {
+    if (ev.sender !== mainWindow?.webContents) {
+      ev.returnValue = false;
+      return;
+    }
+    if (Array.isArray(paths) && paths.length > 0) {
+      engineInstance?.authorizeImportPaths?.(paths);
+    }
+    ev.returnValue = true;
+  });
+
+  ipcMain.handle("coedit:pick-app", async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Select Creative Application Executable",
+      properties: ["openFile"],
+      ...(process.platform === "darwin" ? { defaultPath: "/Applications" } : {}),
+    });
+    return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle("coedit:pick-workspace", async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Select CoEdit Studio Workspace Folder",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (res.canceled || !res.filePaths.length) return null;
+    if (app.isPackaged) ensurePackagedStudioWorkspace(res.filePaths[0]);
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle("coedit:commit-workspace", (_ev, rootPath) => {
+    if (typeof rootPath !== "string" || !rootPath.trim()) return false;
+    const resolved = path.resolve(rootPath);
+    if (!existsSync(resolved)) return false;
+    saveWorkspacePreference(resolved);
+    return true;
+  });
+
+  ipcMain.handle("coedit:reveal-path", (_ev, absPath) => {
+    const safePath = resolveAllowedProjectPath(absPath);
+    if (safePath) {
+      shell.showItemInFolder(safePath);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle("coedit:open-path", async (_ev, absPath) => {
+    const safePath = resolveAllowedProjectPath(absPath);
+    if (!safePath) return false;
+    const ext = path.extname(safePath).toLowerCase();
+    if (BLOCKED_OPEN_EXTS.has(ext)) return false;
+    const errMsg = await shell.openPath(safePath);
+    return !errMsg;
+  });
+
+  ipcMain.handle("coedit:copy-text", (_ev, text) => {
+    clipboard.writeText(String(text || ""));
+    return true;
+  });
+
+  ipcMain.handle("coedit:win-minimize", () => mainWindow?.minimize());
+  ipcMain.handle("coedit:win-toggle-max", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+  ipcMain.handle("coedit:win-close", () => mainWindow?.close());
+}
+
+if (gotSingleInstanceLock) {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady()
+    .then(async () => {
+      registerIpcHandlers();
+      const engine = await startBackendEngine();
+      createWindow(engine);
+
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0 && engineInstance) {
+          createWindow(engineInstance);
+        }
+      });
+    })
+    .catch(async (err) => {
+      console.error("[coedit-desktop] Fatal startup error:", err);
+      if (engineInstance) await engineInstance.close();
+      app.exit(1);
+    });
+}
+
+let shuttingDown = false;
+app.on("window-all-closed", async () => {
+  if (process.platform !== "darwin") {
+    if (!shuttingDown && engineInstance) {
+      shuttingDown = true;
+      await engineInstance.close();
+    }
+    app.quit();
+  }
+});
+
+app.on("before-quit", async (ev) => {
+  if (!shuttingDown && engineInstance) {
+    ev.preventDefault();
+    shuttingDown = true;
+    await engineInstance.close();
+    app.quit();
+  }
+});

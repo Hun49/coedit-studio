@@ -2109,7 +2109,7 @@ test("Beta 0.6.0-beta.2 readiness: sanitized diagnostics API and coedit-website 
     const webRoot = path.join(repoRoot, "apps", "coedit-website");
     const indexHtml = readFileSync(path.join(webRoot, "index.html"), "utf8");
     const downloadsHtml = readFileSync(path.join(webRoot, "downloads.html"), "utf8");
-    assert.match(indexHtml, /v0\.5\.0-beta\.1/);
+    assert.match(indexHtml, /v0\.6\.0-beta\.2/);
     assert.match(indexHtml, /property="og:title"/);
     assert.match(indexHtml, /Gemini CLI/);
     assert.equal(indexHtml.includes("Cursor"), false);
@@ -2557,6 +2557,63 @@ test("CLI catalog & per-driver provider/model/effort selection across opencode, 
     assert.equal(spawns.length, 1);
     assert.equal(spawns[0].args[spawns[0].args.indexOf("-m") + 1], "opencode-go/kimi-k3.1-pro#high");
     orch.shutdown();
+  } finally {
+    await engine.close();
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Beta readiness regressions: Codex/Gemini resume, autoApprove default OFF, run_mcp secret allowlist, and setup failure exit", async () => {
+  // 1. Codex & Gemini resume + default autoApprove=false across all drivers
+  const agyDef = resolveDriverCommand("agy", { coeditRoot: repoRoot, slug: "s1" });
+  assert.equal(agyDef.args.includes("--dangerously-skip-permissions"), false);
+
+  const clDef = resolveDriverCommand("claude", { coeditRoot: repoRoot, slug: "s1" });
+  assert.equal(clDef.args.includes("--dangerously-skip-permissions"), false);
+
+  const cxDef = resolveDriverCommand("codex", { coeditRoot: repoRoot, slug: "s1" });
+  assert.equal(cxDef.args.includes("--full-auto"), false);
+  const cxResume = resolveDriverCommand("codex", { coeditRoot: repoRoot, slug: "s1", conversationId: "thr-42" });
+  assert.deepEqual(cxResume.args.slice(0, 4), ["exec", "resume", "thr-42", "--json"]);
+
+  const gmDef = resolveDriverCommand("gemini", { coeditRoot: repoRoot, slug: "s1" });
+  assert.equal(gmDef.args.includes("--yolo"), false);
+  const gmResume = resolveDriverCommand("gemini", { coeditRoot: repoRoot, slug: "s1", conversationId: "gm-99" });
+  assert.equal(gmResume.args[gmResume.args.indexOf("--resume") + 1], "gm-99");
+
+  const ocDef = resolveDriverCommand("opencode", { coeditRoot: repoRoot, slug: "s1" });
+  assert.equal(ocDef.env.OPENCODE_PERMISSION, undefined);
+
+  // 2. scripts/run_mcp.mjs enforces strict secret-key allowlist (rejects NODE_OPTIONS/PYTHONSTARTUP)
+  const runMcpSrc = readFileSync(path.join(repoRoot, "scripts", "run_mcp.mjs"), "utf8");
+  assert.match(runMcpSrc, /ALLOWED_SECRET_KEYS/);
+  assert.match(runMcpSrc, /ALLOWED_SECRET_KEYS\.has\(key\)/);
+
+  // 3. scripts/setup.mjs tracks failed commands and never prints "Setup complete" on failure
+  const setupSrc = readFileSync(path.join(repoRoot, "scripts", "setup.mjs"), "utf8");
+  assert.match(setupSrc, /process\.exitCode = 1/);
+  assert.match(setupSrc, /if \(failures\.length > 0\)/);
+
+  // 4. Engine HTTP OPTIONS preflight returns 204 (local origin) / 403 (rogue origin) without crashing
+  const tmpRoot = createTempWorkspace();
+  const engine = await createCoeditEngine({ coeditRoot: tmpRoot, port: 0 });
+  try {
+    const okOpt = await fetch(`${engine.url}/api/health`, {
+      method: "OPTIONS",
+      headers: { Origin: "http://127.0.0.1:4310" },
+    });
+    assert.equal(okOpt.status, 204);
+
+    const badOpt = await fetch(`${engine.url}/api/health`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://evil.example.com" },
+    });
+    assert.equal(badOpt.status, 403);
+
+    const health = await fetch(`${engine.url}/api/health`, {
+      headers: { Authorization: `Bearer ${engine.token}` },
+    });
+    assert.equal(health.status, 200);
   } finally {
     await engine.close();
     rmSync(tmpRoot, { recursive: true, force: true });

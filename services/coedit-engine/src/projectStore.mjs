@@ -605,9 +605,10 @@ export async function deleteProject(coeditRoot, slug) {
     const projectInfo = resolveProjectDir(coeditRoot, slug);
     if (!projectInfo) return false;
     const projDir = projectInfo.projDir;
+    const lexProjDir = path.resolve(projectInfo.lexRoot, "projects", slug);
     await rm(projDir, { recursive: true, force: true });
     invalidateProjectCache(coeditRoot, slug);
-    await clearProjectQaState(coeditRoot, projDir).catch(() => 0);
+    await clearProjectQaState(coeditRoot, projDir, [lexProjDir]).catch(() => 0);
     return true;
   });
 }

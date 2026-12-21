@@ -342,21 +342,60 @@ def create_or_update_draft(
     }
 
 
-def _wait_for_new_export(export_dir: Path, before_files: set[str], timeout_sec: float = 90.0) -> str | None:
+def _snapshot_exports(export_dir: Path) -> dict[str, tuple[int, int]]:
+    snap: dict[str, tuple[int, int]] = {}
+    if not export_dir.exists() or not export_dir.is_dir():
+        return snap
+    for pat in ("*.mp4", "*.mov"):
+        for p in export_dir.glob(pat):
+            try:
+                if p.is_file():
+                    st = p.stat()
+                    snap[str(p)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    return snap
+
+
+def _wait_for_new_export(
+    export_dir: Path,
+    before_files: dict[str, tuple[int, int]] | set[str],
+    timeout_sec: float = 90.0,
+    on_tick: Any = None,
+) -> str | None:
     deadline = time.time() + timeout_sec
+    last_renew = time.monotonic()
     candidate: Path | None = None
     last_size = -1
     stable_ticks = 0
     while time.time() < deadline:
+        if on_tick and (time.monotonic() - last_renew) >= 15.0:
+            try:
+                on_tick()
+            except Exception:
+                pass
+            last_renew = time.monotonic()
         if export_dir.exists() and export_dir.is_dir():
-            found = [
-                p for pat in ("*.mp4", "*.mov")
-                for p in export_dir.glob(pat)
-                if p.is_file() and str(p) not in before_files
-            ]
-            found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            found: list[tuple[int, Path]] = []
+            for pat in ("*.mp4", "*.mov"):
+                for p in export_dir.glob(pat):
+                    try:
+                        if not p.is_file():
+                            continue
+                        st = p.stat()
+                        key = str(p)
+                        if isinstance(before_files, dict):
+                            prev = before_files.get(key)
+                            if prev is not None and prev == (st.st_mtime_ns, st.st_size):
+                                continue
+                        elif key in before_files:
+                            continue
+                        found.append((st.st_mtime_ns, p))
+                    except OSError:
+                        continue
+            found.sort(key=lambda pair: pair[0], reverse=True)
             if found:
-                candidate = found[0]
+                candidate = found[0][1]
         if candidate and candidate.exists():
             sz = candidate.stat().st_size
             if sz > 0 and sz == last_size:
@@ -424,6 +463,7 @@ def sync_with_capcut_ui(
         pop_ui_workflow_id,
         push_ui_workflow_id,
         release_ui_lock,
+        renew_ui_lock,
     )
 
     lock_res = acquire_ui_lock("coedit-capcut", app_name="CapCut", workflow_id=workflow_id)
@@ -486,18 +526,20 @@ def sync_with_capcut_ui(
         elif action == "trigger_export":
             exp_path = Path(export_dir)
             exp_path.mkdir(parents=True, exist_ok=True)
-            before_files = (
-                {str(p) for pat in ("*.mp4", "*.mov") for p in exp_path.glob(pat)}
-                if exp_path.exists() and exp_path.is_dir()
-                else set()
-            )
+            before_files = _snapshot_exports(exp_path)
+            renew_ui_lock(workflow_id=resolved_wf, ttl_sec=45.0)
             if element_name:
                 action_result["click"] = click_element("CapCut", element_name=element_name)
             else:
                 keys = ["command", "e"] if is_macos() else ["ctrl", "e"]
                 action_result["hotkey"] = send_hotkey("CapCut", keys)
             time.sleep(1.2)
-            exported = _wait_for_new_export(exp_path, before_files, timeout_sec=export_timeout_sec)
+            exported = _wait_for_new_export(
+                exp_path,
+                before_files,
+                timeout_sec=export_timeout_sec,
+                on_tick=lambda: renew_ui_lock(workflow_id=resolved_wf, ttl_sec=45.0),
+            )
             action_result["exported_file"] = exported
             if not exported:
                 action_result["error"] = "export_not_detected"

@@ -2072,6 +2072,8 @@ svg.ico,
   align-items: center;
   gap: 6px;
   padding-bottom: 4px;
+  max-height: 120px;
+  overflow-y: auto;
 }
 .att-tile {
   display: inline-flex;
@@ -3817,6 +3819,50 @@ button.app-row:hover {
   overflow-y: auto;
   padding: 22px 24px 28px;
   min-width: 0;
+}
+.settings-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 640px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.settings-status-banner.good {
+  border-color: color-mix(in srgb, var(--green-fg) 35%, var(--border-subtle));
+  background: color-mix(in srgb, var(--green-tint) 55%, var(--bg-elevated));
+}
+.settings-status-banner.warning {
+  border-color: color-mix(in srgb, var(--amber-fg) 35%, var(--border-subtle));
+  background: color-mix(in srgb, var(--amber-tint) 55%, var(--bg-elevated));
+}
+.settings-status-banner.danger {
+  border-color: color-mix(in srgb, var(--red-fg) 45%, var(--border-subtle));
+  background: color-mix(in srgb, var(--red-tint) 60%, var(--bg-elevated));
+}
+.settings-status-msg {
+  flex: 1;
+  min-width: 0;
+}
+.settings-status-dismiss {
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+  font-size: 14px;
+  line-height: 1;
+}
+.settings-status-dismiss:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 .settings-pane {
   display: flex;

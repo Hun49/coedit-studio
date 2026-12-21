@@ -38,15 +38,7 @@ export function runProjectShellCommand({
 
   activeShellRuns.set(runId, child);
   const timer = setTimeout(() => {
-    try {
-      child.kill("SIGTERM");
-      const killTimer = setTimeout(() => {
-        try {
-          if (!child.killed) child.kill("SIGKILL");
-        } catch {}
-      }, 1500);
-      killTimer.unref?.();
-    } catch {}
+    stopProjectShell(runId);
     onData({ runId, stream: "system", chunk: "\n[Timed out]\n" });
   }, timeoutMs);
 

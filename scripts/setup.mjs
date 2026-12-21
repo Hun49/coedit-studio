@@ -52,6 +52,12 @@ function runCmd(cmd, cmdArgs, cwd = repoRoot) {
 
 async function main() {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const failures = [];
+  const checkCmd = (label, cmd, cmdArgs, cwd = repoRoot) => {
+    const ok = runCmd(cmd, cmdArgs, cwd);
+    if (!ok) failures.push(label);
+    return ok;
+  };
   try {
     console.log("=== CoEdit Cross-Platform Setup ===");
     console.log(`Platform: ${process.platform} (${os.arch()})`);
@@ -123,14 +129,14 @@ async function main() {
 
     // 4. Sync Node & Python deps
     if (!existsSync(path.join(repoRoot, "node_modules"))) {
-      runCmd(isWin ? "npm.cmd" : "npm", ["install"]);
+      checkCmd("root npm install", isWin ? "npm.cmd" : "npm", ["install"]);
     } else {
       console.log("[OK] node_modules present");
     }
 
     const engineNm = path.join(repoRoot, "services", "coedit-engine", "node_modules");
     if (!existsSync(engineNm)) {
-      runCmd(isWin ? "npm.cmd" : "npm", ["--prefix", "services/coedit-engine", "install"]);
+      checkCmd("coedit-engine npm install", isWin ? "npm.cmd" : "npm", ["--prefix", "services/coedit-engine", "install"]);
     } else {
       console.log("[OK] services/coedit-engine/node_modules present");
     }
@@ -140,29 +146,36 @@ async function main() {
       if (withCaptions) syncArgs.push("--extra", "captions");
       if (withMotion) syncArgs.push("--extra", "motion");
       if (withVision) syncArgs.push("--extra", "vision");
-      runCmd(uvBin, syncArgs);
-      if (withMotion) {
+      if (checkCmd("uv sync", uvBin, syncArgs) && withMotion) {
         const venvPy = isWin
           ? path.join(repoRoot, ".venv", "Scripts", "playwright.exe")
           : path.join(repoRoot, ".venv", "bin", "playwright");
-        if (existsSync(venvPy)) runCmd(venvPy, ["install", "chromium"]);
-      } else {
+        if (existsSync(venvPy)) checkCmd("playwright install chromium", venvPy, ["install", "chromium"]);
+        else failures.push("playwright executable missing after uv sync --extra motion");
+      } else if (!withMotion) {
         console.log("[INFO] Optional extras: --with-captions (faster-whisper), --with-motion (Playwright), --with-vision (numpy), or --with-all.");
       }
+    } else {
+      failures.push("uv is missing (required for Python MCP servers)");
     }
 
     // 5. Optional REA client setup for Antigravity
     const agyBin = which(isWin ? "agy.exe" : "agy") || which("agy");
     if (agyBin) {
       console.log(`[OK] agy CLI: ${agyBin}`);
-      runCmd(agyBin, ["plugin", "validate", "./plugins/coedit", "--strict"]);
+      checkCmd("agy plugin validate", agyBin, ["plugin", "validate", "./plugins/coedit", "--strict"]);
       if (reaBin && (await askConfirm(rl, "Configure REA MCP integration for Antigravity (`rea setup --client antigravity`)?"))) {
-        runCmd(reaBin, ["setup", "--client", "antigravity", "--yes"]);
+        checkCmd("rea setup", reaBin, ["setup", "--client", "antigravity", "--yes"]);
       }
     } else {
       console.log("[INFO] agy CLI not found on PATH (if using OpenCode/Claude/Cursor, configs are ready).");
     }
 
+    if (failures.length > 0) {
+      console.error(`\nSetup failed (${failures.length} issue(s)): ${failures.join(", ")}`);
+      process.exitCode = 1;
+      return;
+    }
     console.log("\nSetup complete. Run `node scripts/doctor.mjs` to inspect discovered creative apps.");
   } finally {
     rl.close();

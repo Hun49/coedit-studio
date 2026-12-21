@@ -161,8 +161,8 @@ export function loadTrustPolicy(coeditRoot) {
 /**
  * Remove QA target entries belonging to a deleted project directory under `.coedit/qa_state.mutex`.
  */
-export async function clearProjectQaState(coeditRoot, projDir) {
-  const projResolved = path.resolve(projDir);
+export async function clearProjectQaState(coeditRoot, projDir, altProjDirs = []) {
+  const candidates = new Set([path.resolve(projDir), ...altProjDirs.filter(Boolean).map((p) => path.resolve(p))]);
   return withNamedMutex(coeditRoot, "qa_state.mutex", async () => {
     const qaPath = path.join(coeditRoot, ".coedit", "qa_state.json");
     if (!existsSync(qaPath)) return 0;
@@ -173,7 +173,10 @@ export async function clearProjectQaState(coeditRoot, projDir) {
     for (const key of Object.keys(targets)) {
       try {
         const keyResolved = path.resolve(key);
-        if (keyResolved === projResolved || keyResolved.startsWith(projResolved + path.sep)) {
+        const matches = [...candidates].some(
+          (base) => keyResolved === base || keyResolved.startsWith(base + path.sep)
+        );
+        if (matches) {
           delete targets[key];
           removed += 1;
         }

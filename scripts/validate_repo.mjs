@@ -110,7 +110,28 @@ function main() {
     "apps/coedit-desktop/package.json",
   ]);
 
-  // 4. Skills check
+  // 4. Version consistency across manifests
+  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+  const expectedVer = String(rootPkg.version || "").trim();
+  const versionManifests = [
+    "plugins/coedit/plugin.json",
+    "services/coedit-engine/package.json",
+    "packages/coedit-client/package.json",
+    "apps/coedit-desktop/package.json",
+    "templates/remotion-studio/package.json",
+  ];
+  for (const rel of versionManifests) {
+    const full = path.join(repoRoot, rel);
+    if (!existsSync(full)) continue;
+    try {
+      const doc = JSON.parse(readFileSync(full, "utf8"));
+      if (expectedVer && doc.version !== expectedVer) {
+        errors.push(`Version mismatch in ${rel}: expected '${expectedVer}', got '${doc.version}'`);
+      }
+    } catch {}
+  }
+
+  // 5. Skills check
   const skillCount = checkSkills();
   if (skillCount < 15) {
     errors.push(`Expected >= 15 bundled skills, found ${skillCount}`);

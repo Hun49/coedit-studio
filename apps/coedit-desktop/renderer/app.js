@@ -2,7 +2,6 @@ import { CoEditClient } from "/sdk/coedit-client.mjs";
 import {
   esc,
   icon,
-  splitMarkdownBlocks,
   renderMarkdown,
   prettyJson,
   fmtBytes,
@@ -94,6 +93,7 @@ const state = {
   cliCatalog: null,
   cliCatalogLoading: false,
   enginePopOpen: false,
+  sendInFlight: false,
   themeMedia: window.matchMedia("(prefers-color-scheme: dark)"),
   narrowMedia: window.matchMedia("(max-width: 1279px)"),
 };
@@ -360,7 +360,7 @@ function scheduleProjectsRefresh(delayMs = 90) {
 }
 
 async function refreshTooling() {
-  if (!state.client) return;
+  if (!state.client) return false;
   const rc = state.refreshCtrl;
   if (rc.toolingPromise) {
     rc.toolingQueued = true;
@@ -368,11 +368,12 @@ async function refreshTooling() {
   }
   const reqEpoch = ++rc.toolingEpoch;
   rc.toolingPromise = (async () => {
+    let ok = true;
     try {
       const nextTooling = await state.client.getTooling();
       if (reqEpoch !== rc.toolingEpoch) {
         rc.toolingQueued = true;
-        return;
+        return false;
       }
       state.tooling = nextTooling;
       if (Array.isArray(state.tooling?.disabledServers)) {
@@ -395,10 +396,12 @@ async function refreshTooling() {
       const wp = state.tooling?.coeditRoot || state.tooling?.profile?.coeditRoot;
       if (wp) $("workspacePath").textContent = wp;
     } catch (err) {
+      ok = false;
       console.error("tooling failed", err);
     }
     renderToolingPanel();
     renderReadinessRail();
+    return ok;
   })().finally(() => {
     rc.toolingPromise = null;
     if (rc.toolingQueued) {
@@ -703,7 +706,11 @@ function scheduleActiveDetailRefresh({ preserveStreaming = true, delayMs = 90 } 
 
 async function selectProject(slug) {
   if (!slug) return;
+  const prevSlug = state.activeSlug;
+  const prevProject = state.activeProject;
+  const prevBusy = state.busy;
   state.activeSlug = slug;
+  state.activeProject = null;
   for (const entry of state.pendingAttachments) revokeAttachment(entry);
   state.pendingAttachments = [];
   state.errorNotice = "";
@@ -719,6 +726,7 @@ async function selectProject(slug) {
   renderPendingAttachments();
   renderSidebarProjects();
   renderRailProjects();
+  renderActiveStage(true);
   const activeDriver = $("cliDriverSelect")?.value || "";
   if (activeDriver === "agy") {
     state.client.prewarmProject(slug, "agy").catch(() => {});
@@ -732,6 +740,15 @@ async function selectProject(slug) {
     updateBusyUI();
     renderActiveStage(true);
   } catch (err) {
+    if (state.activeSlug === slug) {
+      state.activeSlug = prevSlug;
+      state.activeProject = prevProject;
+      state.busy = prevBusy;
+      updateBusyUI();
+      renderSidebarProjects();
+      renderRailProjects();
+      renderActiveStage(true);
+    }
     showToast("danger", err?.message || "Could not open that project.");
   }
 }
@@ -939,16 +956,22 @@ function deliveryCardHtml(proj) {
     })
     .join("");
   const qaVerified = Boolean(proj.state?.qa_verified);
+  const isDelivered = qaVerified && proj.state?.phase === "delivered";
   const qaLine = qaVerified
     ? `<span class="badge pass">PASS</span><span>QA verified — frames, audio and aspect checked</span>`
-    : `<span class="badge warn">PENDING</span><span>QA not marked verified yet</span>`;
+    : `<span class="badge warn">PENDING</span><span>Awaiting automated Vision &amp; audio QA</span>`;
+  const cardCls = isDelivered ? "good" : "warning";
+  const eyebrow = isDelivered
+    ? `${icon("check-circle", 14)} DELIVERED${Number(proj.state?.revision || 1) > 1 ? ` · v${proj.state.revision}` : ""}`
+    : `${icon("alert-triangle", 14)} AWAITING QA${Number(proj.state?.revision || 1) > 1 ? ` · v${proj.state.revision}` : ""}`;
+  const heading = isDelivered ? "Your files are ready." : "Files rendered — QA check pending.";
 
-  return `<section class="gate-card good" role="region" aria-label="Delivered files">
+  return `<section class="gate-card ${cardCls}" role="region" aria-label="${isDelivered ? "Delivered files" : "Files awaiting QA"}">
     <div class="gate-head">
-      <span class="gate-eyebrow">${icon("check-circle", 14)} DELIVERED${Number(proj.state?.revision || 1) > 1 ? ` · v${proj.state.revision}` : ""}</span>
+      <span class="gate-eyebrow">${eyebrow}</span>
       <span class="gate-ts">${esc(relTime(proj.state?.updated_at_ms))}</span>
     </div>
-    <h3 class="gate-title">Your files are ready.</h3>
+    <h3 class="gate-title">${heading}</h3>
     <div style="display:flex;flex-direction:column;gap:6px">${rows}</div>
     <div class="qa-badge-line">${qaLine}</div>
     <div class="gate-foot" style="margin-top:10px">
@@ -1174,47 +1197,144 @@ function resetLiveStreamCaches() {
     clearTimeout(state.liveRenderTimer);
     state.liveRenderTimer = 0;
   }
-  state.liveMdCache = { blockTexts: [], tailText: "" };
+  state.liveMdCache = { committedPrefix: "", blockTexts: [], tailText: "" };
   state.liveRenderCache = { calloutsKey: "", activityKey: "", eyebrowText: "", toolsStates: new Map() };
+}
+
+function splitTailWithCommittedBoundaries(tail) {
+  const blocks = [];
+  const commitEnds = [];
+  const len = tail.length;
+  let pos = 0;
+  let buf = [];
+  let inFence = false;
+  let hasContent = false;
+  while (pos < len) {
+    const nlIdx = tail.indexOf("\n", pos);
+    const crIdx = tail.indexOf("\r", pos);
+    let lineEnd;
+    let nextPos;
+    if (nlIdx === -1 && crIdx === -1) {
+      lineEnd = len;
+      nextPos = len;
+    } else if (crIdx !== -1 && (nlIdx === -1 || crIdx < nlIdx)) {
+      lineEnd = crIdx;
+      nextPos = tail[crIdx + 1] === "\n" ? crIdx + 2 : crIdx + 1;
+    } else {
+      lineEnd = nlIdx;
+      nextPos = nlIdx + 1;
+    }
+    const line = tail.slice(pos, lineEnd);
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+    }
+    if (!inFence && !line.trim() && hasContent) {
+      blocks.push(buf.join("\n"));
+      commitEnds.push(nextPos);
+      buf = [];
+      hasContent = false;
+    } else {
+      buf.push(line);
+      if (line.trim()) hasContent = true;
+    }
+    pos = nextPos;
+  }
+  if (buf.length && hasContent) {
+    blocks.push(buf.join("\n"));
+    commitEnds.push(-1);
+  }
+  return { blocks, commitEnds };
 }
 
 function renderStreamingMarkdownIncremental(host, fullText) {
   if (!fullText) {
     if (host.childElementCount > 0) host.innerHTML = "";
-    state.liveMdCache = { blockTexts: [], tailText: "" };
+    state.liveMdCache = { committedPrefix: "", blockTexts: [], tailText: "" };
     return;
   }
-  const blocks = splitMarkdownBlocks(fullText);
-  if (!blocks.length) {
+  const cache = state.liveMdCache || { committedPrefix: "", blockTexts: [], tailText: "" };
+  const canAppend = Boolean(cache.committedPrefix) && fullText.startsWith(cache.committedPrefix);
+  const baseCount = canAppend ? cache.blockTexts.length : 0;
+  const tailInput = canAppend ? fullText.slice(cache.committedPrefix.length) : fullText;
+  const { blocks: tailBlocks, commitEnds } = splitTailWithCommittedBoundaries(tailInput);
+
+  if (!baseCount && !tailBlocks.length) {
     if (host.childElementCount > 0) host.innerHTML = "";
-    state.liveMdCache = { blockTexts: [], tailText: "" };
+    state.liveMdCache = { committedPrefix: "", blockTexts: [], tailText: "" };
     return;
   }
 
-  while (host.children.length > blocks.length) {
+  const totalCount = baseCount + tailBlocks.length;
+  while (host.children.length > totalCount) {
     host.lastElementChild?.remove();
   }
 
-  const nextBlockTexts = [];
-  const lastIdx = blocks.length - 1;
-  for (let i = 0; i < blocks.length; i += 1) {
-    const chunk = blocks[i];
-    nextBlockTexts.push(chunk);
-    let node = host.children[i];
-    const isTail = i === lastIdx;
-    const prevChunk = isTail ? state.liveMdCache.tailText : state.liveMdCache.blockTexts[i];
+  if (!canAppend) {
+    // Full rebuild path when content rewound or changed inside previously committed prefix.
+    const nextCommitted = [];
+    for (let i = 0; i < tailBlocks.length; i += 1) {
+      const chunk = tailBlocks[i];
+      let node = host.children[i];
+      if (!node) {
+        node = document.createElement("div");
+        node.dataset.mdBlock = String(i);
+        node.innerHTML = renderMarkdown(chunk);
+        host.appendChild(node);
+      } else if (node.dataset.mdBlock !== String(i) || cache.blockTexts[i] !== chunk) {
+        node.dataset.mdBlock = String(i);
+        node.innerHTML = renderMarkdown(chunk);
+      }
+      if (commitEnds[i] !== -1) nextCommitted.push(chunk);
+    }
+    let lastCommitIdx = -1;
+    for (let i = commitEnds.length - 1; i >= 0; i -= 1) {
+      if (commitEnds[i] !== -1) {
+        lastCommitIdx = i;
+        break;
+      }
+    }
+    const committedPrefix = lastCommitIdx >= 0 ? fullText.slice(0, commitEnds[lastCommitIdx]) : "";
+    const committedLen = lastCommitIdx >= 0 ? lastCommitIdx + 1 : 0;
+    state.liveMdCache = {
+      committedPrefix,
+      blockTexts: tailBlocks.slice(0, committedLen),
+      tailText: committedLen < tailBlocks.length ? tailBlocks[tailBlocks.length - 1] : "",
+    };
+    return;
+  }
+
+  // Incremental tail-only path: leave committed leading DOM nodes completely untouched.
+  for (let i = 0; i < tailBlocks.length; i += 1) {
+    const absIdx = baseCount + i;
+    const chunk = tailBlocks[i];
+    const isPrevTail = i === 0 && tailBlocks.length === 1;
+    let node = host.children[absIdx];
     if (!node) {
       node = document.createElement("div");
-      node.dataset.mdBlock = String(i);
+      node.dataset.mdBlock = String(absIdx);
       node.innerHTML = renderMarkdown(chunk);
       host.appendChild(node);
-    } else if (prevChunk !== chunk) {
+    } else if (!isPrevTail || cache.tailText !== chunk) {
+      node.dataset.mdBlock = String(absIdx);
       node.innerHTML = renderMarkdown(chunk);
     }
   }
+  const newlyCommitted = [];
+  let newPrefixEnd = 0;
+  for (let i = 0; i < tailBlocks.length; i += 1) {
+    if (commitEnds[i] !== -1) {
+      newlyCommitted.push(tailBlocks[i]);
+      newPrefixEnd = commitEnds[i];
+    } else {
+      break;
+    }
+  }
+  const nextPrefix = newPrefixEnd > 0 ? cache.committedPrefix + tailInput.slice(0, newPrefixEnd) : cache.committedPrefix;
+  const hasTrailingUncommitted = newlyCommitted.length < tailBlocks.length;
   state.liveMdCache = {
-    blockTexts: nextBlockTexts.slice(0, lastIdx),
-    tailText: blocks[lastIdx] || "",
+    committedPrefix: nextPrefix,
+    blockTexts: newlyCommitted.length ? cache.blockTexts.concat(newlyCommitted) : cache.blockTexts,
+    tailText: hasTrailingUncommitted ? tailBlocks[tailBlocks.length - 1] : "",
   };
 }
 
@@ -1306,7 +1426,7 @@ function renderActiveStage(forceScroll = false) {
     items.push({
       key: `msg:${mKey}`,
       renderKey: `${mKey}:${m.status || ""}:${String(m.content || "").length}:${toolsCount}:${attCount}:${showMode}`,
-      html: messageBlockHtml(m),
+      render: () => messageBlockHtml(m),
     });
   }
   if (phase === "brief_pending" && proj.brief?.plain_english_brief) {
@@ -1341,7 +1461,7 @@ function renderActiveStage(forceScroll = false) {
     const outSig = outputs.map((o) => `${o.name}:${o.sizeBytes}:${o.mtimeMs}`).join("|");
     items.push({
       key: "delivery",
-      renderKey: `${proj.slug}:${proj.state?.qa_verified ? "1" : "0"}:${proj.state?.revision || 1}:${outSig}`,
+      renderKey: `${proj.slug}:${proj.state?.phase || ""}:${proj.state?.qa_verified ? "1" : "0"}:${proj.state?.revision || 1}:${outSig}`,
       html: deliveryCardHtml(proj),
     });
   }
@@ -1373,7 +1493,8 @@ function renderActiveStage(forceScroll = false) {
   for (const it of items) {
     let el = existingByKey.get(it.key);
     if (!el || el.dataset.renderKey !== it.renderKey) {
-      const nextEl = parseSingleElement(it.html);
+      const htmlStr = typeof it.render === "function" ? it.render() : it.html;
+      const nextEl = parseSingleElement(htmlStr);
       if (!nextEl) continue;
       nextEl.dataset.stageKey = it.key;
       nextEl.dataset.renderKey = it.renderKey;
@@ -2248,9 +2369,13 @@ function addPendingFiles(files, explicitPaths = []) {
   state.pendingAttachments.push(...added);
   renderPendingAttachments();
 
-  for (const entry of added) {
-    if (!entry.file || (entry.kind !== "image" && entry.kind !== "video")) continue;
-    (async () => {
+  const queue = added.filter((e) => e.file && (e.kind === "image" || e.kind === "video"));
+  const maxConcurrentThumbs = 3;
+  let qIdx = 0;
+  const runThumbWorker = async () => {
+    while (qIdx < queue.length) {
+      const entry = queue[qIdx++];
+      if (!state.pendingAttachments.includes(entry)) continue;
       let thumb = null;
       if (entry.kind === "image") {
         try {
@@ -2264,11 +2389,15 @@ function addPendingFiles(files, explicitPaths = []) {
       }
       if (!state.pendingAttachments.includes(entry)) {
         revokeAttachment(entry);
-        return;
+        continue;
       }
       entry.thumbUrl = thumb;
       renderPendingAttachments();
-    })();
+    }
+  };
+  const workerCount = Math.min(maxConcurrentThumbs, queue.length);
+  for (let i = 0; i < workerCount; i += 1) {
+    void runThumbWorker();
   }
 
   $("promptInput").focus();
@@ -2292,12 +2421,13 @@ async function materializeAttachments(slug, entries) {
 }
 
 async function sendCurrentPrompt() {
-  if (!state.client) return;
+  if (!state.client || state.sendInFlight) return;
   const input = $("promptInput");
   const rawText = input.value.trim();
   const entries = state.pendingAttachments.filter((a) => !a.rejected);
   if (!rawText && !entries.length) return;
 
+  state.sendInFlight = true;
   const wasBusy = Boolean(state.busy);
   const midMode = wasBusy ? state.midWorkMode : "queue";
   const isSteering = wasBusy && midMode === "steer";
@@ -2313,6 +2443,7 @@ async function sendCurrentPrompt() {
     : "Starting the engine…";
   updateBusyUI();
 
+  let draftCleared = false;
   try {
     let slug = state.activeSlug;
     let newlyCreatedProject = null;
@@ -2345,11 +2476,13 @@ async function sendCurrentPrompt() {
       }
     }
 
+    const savedPromptText = input.value;
     for (const entry of state.pendingAttachments) revokeAttachment(entry);
     state.pendingAttachments = [];
     renderPendingAttachments();
     input.value = "";
     autoGrowInput();
+    draftCleared = true;
 
     if (state.activeSlug !== slug) {
       state.activeSlug = slug;
@@ -2394,6 +2527,11 @@ async function sendCurrentPrompt() {
         if (state.activeSlug !== slug) return;
         state.busy = false;
         state.errorNotice = err?.message || "The agent failed to respond.";
+        if (draftCleared && !input.value.trim() && savedPromptText.trim()) {
+          input.value = savedPromptText;
+          autoGrowInput();
+          updateSendEnabled();
+        }
         updateBusyUI();
         renderActiveStage();
         showToast("danger", state.errorNotice);
@@ -2405,6 +2543,8 @@ async function sendCurrentPrompt() {
     updateBusyUI();
     renderActiveStage();
     showToast("danger", err?.message || "Could not prepare those files.");
+  } finally {
+    state.sendInFlight = false;
   }
 }
 
@@ -2470,7 +2610,33 @@ function fileCount(ev) {
    Settings popover, palette, toasts, guide
    ========================================================================== */
 
+function setSettingsBanner(tone, message) {
+  const banner = $("settingsStatusBanner");
+  if (!banner) return;
+  clearTimeout(setSettingsBanner._timer);
+  if (!message) {
+    banner.className = "settings-status-banner hidden";
+    banner.innerHTML = "";
+    return;
+  }
+  const iconName =
+    tone === "good" ? "check-circle" : tone === "warning" ? "alert-triangle" : tone === "danger" ? "alert-circle" : "info";
+  banner.className = `settings-status-banner ${esc(tone)}`;
+  banner.setAttribute("role", tone === "danger" ? "alert" : "status");
+  banner.innerHTML = `<span class="toast-icon">${icon(iconName, 15)}</span>
+    <span class="settings-status-msg">${esc(message)}</span>
+    <button type="button" class="settings-status-dismiss" aria-label="Dismiss message">×</button>`;
+  banner.querySelector(".settings-status-dismiss")?.addEventListener("click", () => setSettingsBanner("", ""));
+  if (tone !== "danger") {
+    setSettingsBanner._timer = setTimeout(() => setSettingsBanner("", ""), 4500);
+  }
+}
+
 function showToast(tone, message) {
+  if ($("settingsDialog")?.open) {
+    setSettingsBanner(tone, message);
+    return;
+  }
   const host = $("toastHost");
   if (!host) return;
   clearTimeout(showToast._fadeTimer);
@@ -2517,6 +2683,7 @@ function openSettings(tab) {
 }
 
 function closeSettings() {
+  setSettingsBanner("", "");
   const dlg = $("settingsDialog");
   if (dlg?.open) dlg.close();
 }
@@ -2591,6 +2758,8 @@ function renderPalette() {
   const model = buildPaletteModel(input?.value || "");
   if (state.palette.active >= model.length) state.palette.active = Math.max(0, model.length - 1);
   if (!model.length) {
+    list._model = [];
+    state.palette.active = 0;
     list.innerHTML = `<div class="palette-empty">No projects or commands match.</div>`;
     return;
   }
@@ -2625,7 +2794,7 @@ function runPaletteIndex(idx) {
    ========================================================================== */
 
 async function approveCheckpoint(checkpoint, approved, artifactPaths = null, notes = "") {
-  if (!state.client || !state.activeSlug) return;
+  if (!state.client || !state.activeSlug) return false;
   try {
     await state.client.updateCheckpoint(state.activeSlug, {
       checkpoint,
@@ -2651,14 +2820,16 @@ async function approveCheckpoint(checkpoint, approved, artifactPaths = null, not
       updateBusyUI();
       showToast("info", "Feedback sent — CoEdit will discuss adjustments.");
     }
+    return true;
   } catch (err) {
     const reason = err?.payload?.error || err?.message || "Checkpoint failed.";
     showToast("danger", `Could not save that decision: ${reason}`);
+    return false;
   }
 }
 
 async function reviseCurrentProject(scope = "edit_only", reason = "") {
-  if (!state.client || !state.activeSlug) return;
+  if (!state.client || !state.activeSlug) return false;
   try {
     state.busy = true;
     state.busyStartedAt = Date.now();
@@ -2676,10 +2847,12 @@ async function reviseCurrentProject(scope = "edit_only", reason = "") {
     await refreshProjects();
     const archMsg = res?.archived_to ? `Archived previous pass to ${res.archived_to}. ` : "";
     showToast("good", `${archMsg}Ready for ${scope === "full_rescript" ? "a fresh script & remake" : "a fresh cut"}.`);
+    return true;
   } catch (err) {
     state.busy = false;
     updateBusyUI();
     showToast("danger", err?.payload?.error || err?.message || "Could not reset for remake.");
+    return false;
   }
 }
 
@@ -2724,8 +2897,8 @@ function wireEvents() {
   $("readinessPillBtn").addEventListener("click", () => openSettings("apps"));
   $("toggleRightBtn").addEventListener("click", () => toggleRight());
   $("refreshToolingBtn").addEventListener("click", async () => {
-    await refreshTooling();
-    showToast("info", "Rescanned this machine.");
+    const ok = await refreshTooling();
+    showToast(ok ? "info" : "danger", ok ? "Rescanned this machine." : "Could not rescan this machine — check the engine.");
   });
   $("openSettingsBtn")?.addEventListener("click", () => openSettings());
   $("closeSettingsBtn")?.addEventListener("click", () => closeSettings());
@@ -2904,14 +3077,30 @@ function wireEvents() {
     }
     const folder = await window.coeditDesktop.pickWorkspaceFolder();
     if (!folder) return;
+    if (state.busy && !window.confirm("A task is currently running. Switching workspaces will stop active work. Continue?")) {
+      return;
+    }
     try {
       const res = await state.client.switchWorkspace(folder);
       if (res?.ok === false) throw new Error(res.error || "Could not switch workspace.");
       const committedRoot = res.coeditRoot || folder;
       await window.coeditDesktop.commitWorkspaceFolder?.(committedRoot);
       $("workspacePath").textContent = committedRoot;
+      for (const entry of state.pendingAttachments) revokeAttachment(entry);
+      state.pendingAttachments = [];
       state.activeSlug = null;
       state.activeProject = null;
+      state.busy = false;
+      state.busyStartedAt = 0;
+      state.streamingText = "";
+      state.streamingTools = [];
+      state.streamingCallouts = [];
+      state.errorNotice = "";
+      state.consoleLines = [];
+      resetLiveStreamCaches();
+      stopBusyTicker();
+      updateBusyUI();
+      renderPendingAttachments();
       await Promise.all([refreshProjects(), refreshTooling()]);
       renderActiveStage();
       showToast("good", "Workspace switched.");
@@ -3255,22 +3444,31 @@ function wireEvents() {
         } catch {}
       }
       approveBtn.disabled = true;
-      await approveCheckpoint(checkpoint, true, artifacts);
+      const ok = await approveCheckpoint(checkpoint, true, artifacts);
+      if (!ok && approveBtn.isConnected) approveBtn.disabled = false;
       return;
     }
     const changesBtn = ev.target.closest("[data-gate-changes]");
     if (changesBtn) {
       const cp = changesBtn.dataset.gateChanges;
-      const typed = $("promptInput").value.trim();
+      const inputEl = $("promptInput");
+      const rawDraft = inputEl.value;
+      const typed = rawDraft.trim();
       if (typed && cp) {
-        $("promptInput").value = "";
-        autoGrowInput();
         changesBtn.disabled = true;
-        await approveCheckpoint(cp, false, null, typed);
+        const ok = await approveCheckpoint(cp, false, null, typed);
+        if (ok) {
+          if (inputEl.value === rawDraft) {
+            inputEl.value = "";
+            autoGrowInput();
+          }
+        } else if (changesBtn.isConnected) {
+          changesBtn.disabled = false;
+        }
       } else {
         state.scrollFollow = true;
-        $("promptInput").focus();
-        $("promptInput").placeholder = "Tell CoEdit what missed or what to change, then click Talk & tweak (or press Enter)…";
+        inputEl.focus();
+        inputEl.placeholder = "Tell CoEdit what missed or what to change, then click Talk & tweak (or press Enter)…";
         showToast("info", "Tell CoEdit what to tweak or re-do, then send.");
       }
       return;
@@ -3278,13 +3476,19 @@ function wireEvents() {
     const reviseBtn = ev.target.closest("[data-project-revise]");
     if (reviseBtn) {
       const scope = reviseBtn.dataset.projectRevise || "edit_only";
-      const typed = $("promptInput").value.trim();
-      if (typed) {
-        $("promptInput").value = "";
-        autoGrowInput();
-      }
+      const inputEl = $("promptInput");
+      const rawDraft = inputEl.value;
+      const typed = rawDraft.trim();
       reviseBtn.disabled = true;
-      await reviseCurrentProject(scope, typed);
+      const ok = await reviseCurrentProject(scope, typed);
+      if (ok) {
+        if (typed && inputEl.value === rawDraft) {
+          inputEl.value = "";
+          autoGrowInput();
+        }
+      } else if (reviseBtn.isConnected) {
+        reviseBtn.disabled = false;
+      }
       return;
     }
     const allowBtn = ev.target.closest("[data-consent-allow]");

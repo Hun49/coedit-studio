@@ -5,7 +5,8 @@
   "scripts": {
     "studio": "remotion studio",
     "still": "remotion still",
-    "render": "remotion render"
+    "render": "remotion render",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@remotion/cli": "^4.0.0",

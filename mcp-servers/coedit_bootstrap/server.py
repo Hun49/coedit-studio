@@ -826,7 +826,7 @@ def scaffold_and_register_mcp(
         )
         test_code = test_tmpl.replace("__MODULE_NAME__", mod_name)
 
-        (target_dir / "__init__.py").write_text(f'"""Generated CoEdit MCP server for {app_title}."""\n', encoding="utf-8")
+        (target_dir / "__init__.py").write_text(f'"""Generated CoEdit MCP server for {_text_escape(app_title)}."""\n', encoding="utf-8")
         (target_dir / "server.py").write_text(server_code, encoding="utf-8")
         (target_dir / "__main__.py").write_text("from .server import main\n\nif __name__ == '__main__':\n    main()\n", encoding="utf-8")
         test_path = target_dir / f"test_{mod_name}.py"

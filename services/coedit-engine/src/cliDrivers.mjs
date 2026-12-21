@@ -373,7 +373,7 @@ export function resolveDriverCommand(
     coeditRoot,
     slug,
     conversationId = null,
-    autoApprove = true,
+    autoApprove = false,
     disabledServers = [],
     prunedServers = [],
     model = "",
@@ -394,6 +394,7 @@ export function resolveDriverCommand(
   };
   const env = buildAugmentedEnv(extraEnv, coeditRoot);
   const isWin = process.platform === "win32";
+  const needsShell = (exe) => isWin && /\.(cmd|bat)$/i.test(String(exe || ""));
 
   if (d === "agy") {
     const exe = findBinary(isWin ? ["agy.exe", "agy.cmd", "agy"] : ["agy"], env) || "agy";
@@ -407,7 +408,7 @@ export function resolveDriverCommand(
     if (cleanModel) args.push("--model", cleanModel);
     if (hasExplicitEffort) args.push("--effort", cleanEffort);
     if (conversationId) args.push("--conversation", conversationId);
-    return { exe, args, env, warmStream: true };
+    return { exe, args, env, warmStream: true, shell: needsShell(exe) };
   }
 
   if (d === "opencode") {
@@ -418,7 +419,7 @@ export function resolveDriverCommand(
       args.push("-m", modelSpec);
     }
     if (conversationId) args.push("--session", conversationId);
-    return { exe, args, env, warmStream: false };
+    return { exe, args, env, warmStream: false, shell: needsShell(exe) };
   }
 
   if (d === "claude") {
@@ -428,16 +429,16 @@ export function resolveDriverCommand(
     if (cleanModel) args.push("--model", cleanModel);
     if (hasExplicitEffort) args.push("--effort", cleanEffort);
     if (conversationId) args.push("--resume", conversationId);
-    return { exe, args, env, warmStream: false };
+    return { exe, args, env, warmStream: false, shell: needsShell(exe) };
   }
 
   if (d === "codex") {
     const exe = findBinary(isWin ? ["codex.exe", "codex.cmd", "codex"] : ["codex"], env) || "codex";
-    const args = ["exec", "--json"];
+    const args = conversationId ? ["exec", "resume", conversationId, "--json"] : ["exec", "--json"];
     if (autoApprove) args.push("--full-auto");
     if (cleanModel) args.push("-m", cleanModel);
     if (hasExplicitEffort) args.push("-c", `model_reasoning_effort="${cleanEffort}"`);
-    return { exe, args, env, warmStream: false };
+    return { exe, args, env, warmStream: false, shell: needsShell(exe) };
   }
 
   if (d === "gemini") {
@@ -446,9 +447,10 @@ export function resolveDriverCommand(
     if (autoApprove) args.push("--yolo");
     if (cleanModel) args.push("-m", cleanModel);
     if (hasExplicitEffort) args.push("--effort", cleanEffort);
+    if (conversationId) args.push("--resume", conversationId);
     args.push("--prompt");
-    return { exe, args, env, warmStream: false };
+    return { exe, args, env, warmStream: false, shell: needsShell(exe) };
   }
 
-  return { exe: d, args: [], env, warmStream: false };
+  return { exe: d, args: [], env, warmStream: false, shell: needsShell(d) };
 }

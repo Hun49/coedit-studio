@@ -557,13 +557,18 @@ export function createOnboarding({ client, callbacks }) {
     if (dialog.open) dialog.close();
     st.tour = { active: true, index: 0 };
     overlay.classList.remove("hidden");
+    overlay.setAttribute("aria-hidden", "false");
     // Make sure both side panels are visible for the tour
     callbacks.prepareForTour?.();
     showTourStop(0);
+    tipNext?.focus();
   }
 
   function hideTour() {
-    if (overlay) overlay.classList.add("hidden");
+    if (overlay) {
+      overlay.classList.add("hidden");
+      overlay.setAttribute("aria-hidden", "true");
+    }
     st.tour.active = false;
   }
 
@@ -632,11 +637,13 @@ export function createOnboarding({ client, callbacks }) {
     if (!st.tour.active) return;
     hideTour();
     markCompleted(false);
+    document.getElementById("promptInput")?.focus();
   }
 
   function finishTour() {
     hideTour();
     markCompleted(true);
+    document.getElementById("promptInput")?.focus();
   }
 
   /* ---------- event wiring ---------- */
@@ -795,6 +802,22 @@ export function createOnboarding({ client, callbacks }) {
     } else if (ev.key === "ArrowRight") {
       ev.preventDefault();
       nextTourStop();
+    } else if (ev.key === "ArrowLeft" && st.tour.index > 0) {
+      ev.preventDefault();
+      showTourStop(st.tour.index - 1);
+    } else if (ev.key === "Tab" && tip) {
+      const focusable = Array.from(tip.querySelectorAll("button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])"));
+      if (focusable.length) {
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
     }
   });
   window.addEventListener("resize", () => {

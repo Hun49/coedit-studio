@@ -14,6 +14,8 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "..");
 const mcpRoot = path.join(repoRoot, "mcp-servers");
 
+const ALLOWED_SECRET_KEYS = new Set(["GEMINI_API_KEY", "HEYGEN_API_KEY", "ELEVENLABS_API_KEY"]);
+
 function loadSecretsEnv(rootDir) {
   const secPath = path.join(rootDir, ".coedit", "secrets.env");
   const out = {};
@@ -25,7 +27,7 @@ function loadSecretsEnv(rootDir) {
       const idx = line.indexOf("=");
       const key = line.slice(0, idx).trim();
       const val = line.slice(idx + 1).trim().replace(/^['"]|['"]$/g, "");
-      if (key) out[key] = val;
+      if (key && ALLOWED_SECRET_KEYS.has(key)) out[key] = val;
     }
   } catch {}
   return out;

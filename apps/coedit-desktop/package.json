@@ -32,6 +32,9 @@
     "electron": "^45.8.1",
     "electron-builder": "^26.18.0"
   },
+  "overrides": {
+    "tar": "^8.1.12"
+  },
   "build": {
     "appId": "com.coedit.studio",
     "productName": "CoEdit",

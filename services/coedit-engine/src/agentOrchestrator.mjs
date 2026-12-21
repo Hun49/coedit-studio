@@ -121,7 +121,7 @@ export class AgentOrchestrator {
     return pruned;
   }
 
-  _resolveDriverCmd(driver, { slug, conversationId, autoApprove = true, model = "", effort = "" }) {
+  _resolveDriverCmd(driver, { slug, conversationId, autoApprove = false, model = "", effort = "" }) {
     return resolveDriverCommand(driver, {
       coeditRoot: this.coeditRoot,
       slug,
@@ -150,7 +150,7 @@ export class AgentOrchestrator {
     for (const sess of this.sessions.values()) {
       if (sess.busy || !sess.proc) continue;
       const cfg = this._resolveDriverSettings(profile, sess.driver);
-      const autoApprove = profile.autoApproveCliPermissions !== false;
+      const autoApprove = profile.autoApproveCliPermissions === true;
       if (
         cfg.model !== (sess.model || "") ||
         cfg.effort !== (sess.effort || "") ||
@@ -269,7 +269,7 @@ export class AgentOrchestrator {
 
     const profile = this._getProfile();
     const chosenDriver = driver || profile.cliAgent || "agy";
-    const autoApprove = profile.autoApproveCliPermissions !== false;
+    const autoApprove = profile.autoApproveCliPermissions === true;
     const savedCfg = this._resolveDriverSettings(profile, chosenDriver);
     const chosenModel = typeof model === "string" && model.trim() ? model.trim() : savedCfg.model;
     const chosenEffort = typeof effort === "string" && effort.trim() ? effort.trim().toLowerCase() : savedCfg.effort;
@@ -367,7 +367,7 @@ export class AgentOrchestrator {
     if (!detail) {
       return { ok: false, error: "project_not_found" };
     }
-    const autoApprove = profile.autoApproveCliPermissions !== false;
+    const autoApprove = profile.autoApproveCliPermissions === true;
     const savedCfg = this._resolveDriverSettings(profile, "agy");
     let sess = this.sessions.get(slug);
     if (!sess) {
@@ -471,6 +471,7 @@ export class AgentOrchestrator {
       env: spec.env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      ...(spec.shell ? { shell: true } : {}),
     });
     sess.proc = proc;
     sess.lineBuffer = "";
@@ -724,6 +725,7 @@ export class AgentOrchestrator {
       env: spec.env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      ...(spec.shell ? { shell: true } : {}),
     });
     sess.proc = child;
     sess.activeTurn = {

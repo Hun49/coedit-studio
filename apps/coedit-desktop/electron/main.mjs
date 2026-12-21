@@ -171,7 +171,24 @@ function createWindow(engine) {
     });
   }
 
-  const targetUrl = process.env.COEDIT_UI_URL || `${engine.url}/`;
+  const resolveSafeUiUrl = () => {
+    const raw = String(process.env.COEDIT_UI_URL || "").trim();
+    if (!raw) return `${engine.url}/`;
+    try {
+      const parsed = new URL(raw);
+      const isLoopback =
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]");
+      if (app.isPackaged && !isLoopback) {
+        console.warn(`[coedit-desktop] Ignoring non-loopback COEDIT_UI_URL in packaged build: ${raw}`);
+        return `${engine.url}/`;
+      }
+      return parsed.href;
+    } catch {
+      return `${engine.url}/`;
+    }
+  };
+  const targetUrl = resolveSafeUiUrl();
   mainWindow.loadURL(targetUrl);
 
   if (process.env.COEDIT_ELECTRON_RUNTIME_TEST === "1") {

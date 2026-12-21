@@ -624,7 +624,9 @@ def inspect_image_metrics(image_path: str) -> dict[str, Any]:
     dominant_hex = [f"#{r:02X}{g:02X}{b:02X}" for _, (r, g, b) in palette_counts[:4]]
 
     warnings: list[str] = []
-    if mean_luma < 18:
+    bright_pct = round((sum(hist[160:]) / total_px) * 100.0, 2)
+    intentional_dark = mean_luma >= 6.0 and contrast_std >= 25.0 and bright_pct >= 0.5
+    if mean_luma < 18 and not intentional_dark:
         warnings.append("Image is very dark (mean luma < 18).")
     elif mean_luma > 240:
         warnings.append("Image is heavily overexposed (mean luma > 240).")
@@ -644,6 +646,7 @@ def inspect_image_metrics(image_path: str) -> dict[str, Any]:
         "edge_sharpness": round(sharpness, 2),
         "center_edge_sharpness": round(center_sharpness, 2),
         "crushed_black_pct": crushed_black_pct,
+        "bright_highlight_pct": bright_pct,
         "blown_white_pct": blown_white_pct,
         "dominant_palette": dominant_hex,
     }

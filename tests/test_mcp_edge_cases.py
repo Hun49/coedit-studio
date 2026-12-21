@@ -1058,3 +1058,90 @@ def test_phase3_parallel_vision_and_single_pass_qc(tmp_path: Path, monkeypatch: 
     assert vision_srv.extract_contact_sheet(str(clip), str(cs2), cols=2, rows=2, safe_zone_9x16=True)["ok"] is True
     assert vision_srv.extract_cut_frames(str(clip), str(cf2), safe_zone_9x16=True)["ok"] is True
     assert cs2.is_file() and cf2.is_file()
+
+
+def test_beta_readiness_vision_fail_closed_genai_readiness_and_capcut_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify failed FFmpeg QC never persists pass, genai_status matches Playwright, and CapCut detects overwrites."""
+    import json as _json
+    import shutil as _shutil
+    import subprocess as _sp
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+
+    import coedit_vision.server as vision_srv
+    import coedit_genai.server as genai_srv
+    import coedit_capcut.server as capcut_srv
+
+    ffmpeg = _shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg required")
+
+    # 1. Valid media file, then mock nonzero FFmpeg QC exit
+    clip = tmp_path / "sample.mp4"
+    _sp.run(
+        [
+            ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=navy:s=320x240:d=0.6",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=0.6",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(clip),
+        ],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    orig_run = vision_srv.subprocess.run
+
+    def _fail_qc(cmd, *args, **kwargs):
+        if "-f" in cmd and "null" in cmd:
+            return _sp.CompletedProcess(cmd, returncode=1, stdout="", stderr="Error decoding stream")
+        return orig_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(vision_srv.subprocess, "run", _fail_qc)
+    v_res = vision_srv.inspect_video_qc(str(clip), expected_aspect=None)
+    assert v_res["ok"] is False and v_res["passed"] is False
+    a_res = vision_srv.inspect_audio_qc(str(clip))
+    assert a_res["ok"] is False and a_res["passed"] is False
+    qa_path = tmp_path / ".coedit" / "qa_state.json"
+    if qa_path.exists():
+        qa_doc = _json.loads(qa_path.read_text(encoding="utf-8"))
+        entry = qa_doc.get("targets", {}).get(str(clip.resolve()), {})
+        assert entry.get("checks", {}).get("video_qc", {}).get("passed") is not True
+        assert entry.get("checks", {}).get("audio_qc", {}).get("passed") is not True
+
+    # 2. genai_status must report render_html_motion_frames=False when Python Playwright is absent (even with node + ffmpeg)
+    monkeypatch.setattr(genai_srv, "_playwright_py_ready", lambda: False)
+    monkeypatch.setattr(genai_srv, "_node", lambda: "/usr/bin/node")
+    monkeypatch.setattr(genai_srv, "_ffmpeg", lambda: ffmpeg)
+    assert genai_srv.genai_status()["capabilities"]["render_html_motion_frames"] is False
+
+    # 3. CapCut _wait_for_new_export detects same-path overwrite via (mtime_ns, size)
+    exp_dir = tmp_path / "exports"
+    exp_dir.mkdir()
+    out_mp4 = exp_dir / "draft.mp4"
+    out_mp4.write_bytes(b"v1-data")
+    before = capcut_srv._snapshot_exports(exp_dir)
+    import time as _time
+    _time.sleep(0.05)
+    out_mp4.write_bytes(b"v2-updated-export-bytes")
+    detected = capcut_srv._wait_for_new_export(exp_dir, before, timeout_sec=5.0)
+    assert detected == str(out_mp4)
+
+
+def test_vision_dark_image_distinguishes_blank_vs_intentional_high_contrast(tmp_path, monkeypatch):
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+    import coedit_vision.server as vision_srv
+    from PIL import Image, ImageDraw
+
+    flat_black = tmp_path / "flat_black.png"
+    Image.new("RGB", (320, 180), (4, 4, 4)).save(flat_black)
+    r_black = vision_srv.inspect_image_metrics(str(flat_black))
+    assert r_black["ok"] is True and r_black["passed"] is False
+    assert any("very dark" in w.lower() for w in r_black["warnings"])
+
+    dark_hero = tmp_path / "dark_hero.png"
+    img = Image.new("RGB", (400, 200), (6, 8, 12))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([160, 85, 240, 115], fill=(245, 245, 245))
+    img.save(dark_hero)
+    r_hero = vision_srv.inspect_image_metrics(str(dark_hero))
+    assert r_hero["ok"] is True
+    assert r_hero["mean_luma"] < 18
+    assert r_hero["passed"] is True

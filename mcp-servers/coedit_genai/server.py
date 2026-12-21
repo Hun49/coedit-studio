@@ -112,7 +112,7 @@ def genai_status() -> dict[str, Any]:
             "generate_image_gemini": bool(has_key and sdk_ok),
             "generate_video_gemini": bool(has_key and sdk_ok),
             "generate_speech_gemini": bool(has_key and sdk_ok),
-            "render_html_motion_frames": bool((pw_py or _node()) and ffmpeg),
+            "render_html_motion_frames": bool(pw_py and ffmpeg),
         },
     }
 

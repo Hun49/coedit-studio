@@ -29,7 +29,9 @@ from common.consent_store import (
     has_user_consent,
     inspect_user_consent,
     list_capability_requests as store_list_capability_requests,
+    request_user_consent,
     resolve_coedit_secret,
+    resolve_ui_approval_context,
     save_preflight_state,
     set_user_consent,
 )
@@ -38,6 +40,7 @@ from common.platform_paths import (
     find_blender_paths,
     find_executable,
     get_coedit_root,
+    invalidate_discovery_cache,
     is_linux,
     is_macos,
     is_windows,
@@ -89,6 +92,10 @@ def sync_ui_and_verify(screenshot_png: str, inspect_tree: bool = False, workflow
 """
 
 
+_REA_STATUS_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_REA_STATUS_TTL_SEC = 600.0
+
+
 def _list_repo_skills() -> list[str]:
     skills_dir = get_coedit_root() / ".agents" / "skills"
     if not skills_dir.exists():
@@ -99,7 +106,7 @@ def _list_repo_skills() -> list[str]:
     )
 
 
-def _check_rea_status(rea_bin: str | None, client: str = "antigravity") -> dict[str, Any]:
+def _check_rea_status(rea_bin: str | None, client: str = "antigravity", force_refresh: bool = False) -> dict[str, Any]:
     registrations = inspect_mcp_registrations()
     if not rea_bin:
         return {
@@ -111,6 +118,28 @@ def _check_rea_status(rea_bin: str | None, client: str = "antigravity") -> dict[
         }
     allowed_clients = {"antigravity", "claude-code", "opencode", "cursor", "codex"}
     selected_client = client.strip().lower() if client.strip().lower() in allowed_clients else "antigravity"
+    root = get_coedit_root()
+    cache_key = (str(root), rea_bin, selected_client)
+    now = time.monotonic()
+    if not force_refresh and os.environ.get("COEDIT_DISABLE_DISCOVERY_CACHE") != "1":
+        mem = _REA_STATUS_CACHE.get(cache_key)
+        if mem and (now - mem[0]) < _REA_STATUS_TTL_SEC:
+            return {**mem[1], "mcp_registrations": registrations}
+        cache_file = root / ".coedit" / ".cache_rea.json"
+        if cache_file.is_file():
+            try:
+                disk = json.loads(cache_file.read_text(encoding="utf-8"))
+                if (
+                    isinstance(disk, dict)
+                    and disk.get("key") == list(cache_key)
+                    and (time.time() - float(disk.get("saved_at", 0))) < _REA_STATUS_TTL_SEC
+                    and isinstance(disk.get("data"), dict)
+                ):
+                    data = {**disk["data"], "mcp_registrations": registrations}
+                    _REA_STATUS_CACHE[cache_key] = (now, disk["data"])
+                    return data
+            except Exception:
+                pass
     try:
         res = subprocess.run(
             [rea_bin, "doctor", "--client", selected_client, "--json"],
@@ -123,7 +152,7 @@ def _check_rea_status(rea_bin: str | None, client: str = "antigravity") -> dict[
                 parsed_doctor = json.loads(raw_out)
             except Exception:
                 parsed_doctor = None
-        return {
+        core = {
             "installed": True,
             "executable": rea_bin,
             "client": selected_client,
@@ -131,8 +160,20 @@ def _check_rea_status(rea_bin: str | None, client: str = "antigravity") -> dict[
             "ready": res.returncode == 0,
             "doctor": parsed_doctor,
             "doctor_preview": raw_out[:1000],
-            "mcp_registrations": registrations,
         }
+        _REA_STATUS_CACHE[cache_key] = (now, core)
+        try:
+            cache_dir = root / ".coedit"
+            if cache_dir.is_dir():
+                tmp_cache = cache_dir / f".cache_rea.{os.getpid()}.tmp"
+                tmp_cache.write_text(
+                    json.dumps({"key": list(cache_key), "saved_at": time.time(), "data": core}),
+                    encoding="utf-8",
+                )
+                tmp_cache.replace(cache_dir / ".cache_rea.json")
+        except Exception:
+            pass
+        return {**core, "mcp_registrations": registrations}
     except subprocess.TimeoutExpired:
         return {
             "installed": True,
@@ -154,8 +195,11 @@ def _check_rea_status(rea_bin: str | None, client: str = "antigravity") -> dict[
 
 
 @mcp.tool()
-def coedit_preflight_check(client: str = "antigravity") -> dict[str, Any]:
+def coedit_preflight_check(client: str = "antigravity", force_refresh: bool = False) -> dict[str, Any]:
     """Run mandatory CoEdit startup preflight check: skills, runtimes, creative apps, REA, and consent."""
+    if force_refresh:
+        invalidate_discovery_cache()
+        _REA_STATUS_CACHE.clear()
     inventory = discover_all_creative_apps()
     skills = _list_repo_skills()
     rea_bin = inventory["runtimes"].get("rea")
@@ -175,7 +219,7 @@ def coedit_preflight_check(client: str = "antigravity") -> dict[str, Any]:
         warnings.append("rea_doctor")
     if is_linux():
         warnings.append("linux_pc_control_limited")
-    browser_caps = detect_browser_capabilities()
+    browser_caps = detect_browser_capabilities(force_refresh=force_refresh)
     gemini_key_set = bool(resolve_coedit_secret("GEMINI_API_KEY"))
     genai_sdk_ok = safe_has_module("google.genai")
     if not gemini_key_set:
@@ -239,68 +283,80 @@ def check_task_requirements(capabilities: list[str]) -> dict[str, Any]:
         base = win_cmd if win else (mac_cmd if mac else note or win_cmd)
         return f"{base} ({note})" if note and base != note else base
 
-    requirements_map: dict[str, dict[str, Any]] = {
-        "shortform_9x16": {
+    def _browser_ready() -> bool:
+        caps = detect_browser_capabilities()
+        return bool(
+            caps["opencode_browse"]["ready"]
+            or caps["antigravity_chrome_devtools"]["ready"]
+            or caps["playwright"]["ready"]
+        )
+
+    def _has_gemini_sdk() -> tuple[bool, bool]:
+        return bool(resolve_coedit_secret("GEMINI_API_KEY")), safe_has_module("google.genai")
+
+    # Lazy builders avoid running `rea doctor` or browser detection unless explicitly requested.
+    requirements_builders: dict[str, Any] = {
+        "shortform_9x16": lambda: {
             "label": "Short-Form 9:16 Video Editing (FFmpeg)",
             "ready": bool(apps["ffmpeg_media"]["installed"]),
             "install_hint": hint("winget install Gyan.FFmpeg", "brew install ffmpeg"),
         },
-        "captions": {
+        "captions": lambda: {
             "label": "Offline Auto-Captions (faster-whisper + FFmpeg)",
             "ready": bool(runtimes.get("faster_whisper")) and bool(apps["ffmpeg_media"]["installed"]),
             "install_hint": "uv sync --extra captions (and FFmpeg installed)",
         },
-        "image_design": {
+        "image_design": lambda: {
             "label": "Image / Thumbnail / Poster Design (Pillow + FFmpeg)",
             "ready": bool(apps["ffmpeg_media"]["installed"]),
             "install_hint": "Pillow built-in via coedit-media; install FFmpeg for composite video exports",
         },
-        "blender_3d": {
+        "blender_3d": lambda: {
             "label": "Blender 3D Studio",
             "ready": bool(apps["blender"]["installed"]),
             "install_hint": hint("winget install BlenderFoundation.Blender", "brew install --cask blender"),
         },
-        "remotion_motion": {
+        "remotion_motion": lambda: {
             "label": "Remotion Motion Graphics (Node.js 20+)",
             "ready": bool(runtimes.get("node")),
             "install_hint": hint("winget install OpenJS.NodeJS.LTS", "brew install node"),
         },
-        "capcut_sync": {
+        "capcut_sync": lambda: {
             "label": "CapCut Desktop (Draft JSON + Synced UI)",
             "ready": bool(apps["capcut"]["installed"]),
             "install_hint": "Install CapCut Desktop from capcut.com and open it once to create the drafts folder.",
         },
-        "photoshop": {
+        "photoshop": lambda: {
             "label": "Adobe Photoshop",
             "ready": bool(apps["photoshop"]["installed"]),
             "install_hint": "Install Adobe Photoshop via Creative Cloud.",
         },
-        "after_effects": {
+        "after_effects": lambda: {
             "label": "Adobe After Effects",
             "ready": bool(apps["after_effects"]["installed"]),
             "install_hint": "Install Adobe After Effects via Creative Cloud.",
         },
-        "premiere_pro": {
+        "premiere_pro": lambda: {
             "label": "Adobe Premiere Pro",
             "ready": bool(apps["premiere_pro"]["installed"]),
             "install_hint": "Install Adobe Premiere Pro via Creative Cloud.",
         },
-        "illustrator": {
+        "illustrator": lambda: {
             "label": "Adobe Illustrator",
             "ready": bool(apps["illustrator"]["installed"]),
             "install_hint": "Install Adobe Illustrator via Creative Cloud.",
         },
-        "davinci_resolve": {
+        "davinci_resolve": lambda: {
             "label": "DaVinci Resolve",
             "ready": bool(apps["davinci_resolve"]["installed"]),
             "install_hint": "Install DaVinci Resolve and enable External Scripting in Preferences.",
         },
-        "rea_inspect": {
+        "rea_inspect": lambda: {
             "label": "REA CLI Health (rea-agents)",
             "ready": bool(_check_rea_status(runtimes.get("rea")).get("ready")),
             "install_hint": "Run `rea doctor --client antigravity --json`; config readiness alone does not prove active MCP host attachment.",
         },
-        "pc_control": {
+        "pc_control": lambda: {
             "label": "Desktop UI Control (OS Accessibility / UIA)",
             "ready": is_windows() or is_macos(),
             "platform_supported": is_windows() or is_macos(),
@@ -317,38 +373,34 @@ def check_task_requirements(capabilities: list[str]) -> dict[str, Any]:
                 else "Requires user consent via record_user_consent and OS Accessibility permission on macOS."
             ),
         },
-        "ui_design": {
+        "ui_design": lambda: {
             "label": "UI & Graphic Design (HTML/SVG/Pillow + Figma/Adobe)",
             "ready": True,
             "install_hint": "Built-in with CoEdit design skills, Pillow, and Illustrator SVG; run `uv sync --extra motion` for Chromium PNG rendering.",
         },
-        "launch_motion": {
+        "launch_motion": lambda: {
             "label": "Launch Films & Motion Graphics (HTML Springs / Remotion)",
             "ready": bool(apps["ffmpeg_media"]["installed"]),
             "install_hint": "Requires FFmpeg plus `uv sync --extra motion` (Playwright Chromium) or `npm install` in `templates/remotion-studio/`.",
         },
-        "genai_image": {
+        "genai_image": lambda: {
             "label": "Gemini Image Generation (NanoBanana Pro)",
-            "ready": bool(resolve_coedit_secret("GEMINI_API_KEY")) and safe_has_module("google.genai"),
+            "ready": all(_has_gemini_sdk()),
             "install_hint": "Set GEMINI_API_KEY in CoEdit Studio Settings or `.coedit/secrets.env` (optional; HTML/Pillow fallback works free offline).",
         },
-        "genai_video": {
+        "genai_video": lambda: {
             "label": "Gemini Video Generation (Veo / Omni Flash)",
-            "ready": bool(resolve_coedit_secret("GEMINI_API_KEY")) and safe_has_module("google.genai"),
+            "ready": all(_has_gemini_sdk()),
             "install_hint": "Set GEMINI_API_KEY in CoEdit Studio Settings or `.coedit/secrets.env` (optional; local motion/FFmpeg fallback works free offline).",
         },
-        "genai_voice": {
+        "genai_voice": lambda: {
             "label": "Gemini Voiceover / TTS",
-            "ready": bool(resolve_coedit_secret("GEMINI_API_KEY")) and safe_has_module("google.genai"),
+            "ready": all(_has_gemini_sdk()),
             "install_hint": "Set GEMINI_API_KEY in CoEdit Studio Settings or `.coedit/secrets.env`.",
         },
-        "browser_control": {
+        "browser_control": lambda: {
             "label": "Adaptive Browser Control (OpenCode browse / Chrome DevTools / Playwright)",
-            "ready": bool(
-                detect_browser_capabilities()["opencode_browse"]["ready"]
-                or detect_browser_capabilities()["antigravity_chrome_devtools"]["ready"]
-                or detect_browser_capabilities()["playwright"]["ready"]
-            ),
+            "ready": _browser_ready(),
             "install_hint": "Enable `browse` MCP in OpenCode, `chrome-devtools` MCP in Antigravity, or install `playwright-cli`.",
         },
     }
@@ -357,8 +409,8 @@ def check_task_requirements(capabilities: list[str]) -> dict[str, Any]:
     missing_items: list[dict[str, Any]] = []
     for cap in capabilities:
         key = cap.strip().lower()
-        spec = requirements_map.get(key)
-        if not spec:
+        builder = requirements_builders.get(key)
+        if not builder:
             missing_items.append({
                 "capability": key,
                 "label": f"Custom app '{key}'",
@@ -366,6 +418,7 @@ def check_task_requirements(capabilities: list[str]) -> dict[str, Any]:
                 "install_hint": "Run probe_app_surface + scaffold_and_register_mcp to build a connector.",
             })
             continue
+        spec = builder()
         item = {"capability": key, **spec}
         if spec["ready"]:
             ready_items.append(item)
@@ -611,8 +664,31 @@ def record_user_consent(
     scope: str = "ui-and-bridge",
     note: str = "",
 ) -> dict[str, Any]:
-    """Record explicit human user agreement before controlling an app, editing drafts, or installing bridges."""
-    return set_user_consent(app_name=app_name, granted=granted, scope=scope, note=note)
+    """Record explicit human user agreement before controlling an app, editing drafts, or installing bridges.
+
+    Agents cannot self-grant consent: revocations are applied immediately, while new grants must be
+    approved by the live desktop UI (or submitted with its trusted approval secret).
+    """
+    key = app_name.strip().lower()
+    if not key:
+        return {"ok": False, "error": "app_name_required"}
+    if not granted:
+        return set_user_consent(app_name=key, granted=False, scope=scope, note=note)
+    ctx = resolve_ui_approval_context()
+    if not ctx.get("ui_verified"):
+        pending = request_user_consent(app_name=key, scope=scope, note=note)
+        return {
+            "ok": False,
+            "error": "user_approval_required",
+            "status": "pending_user_approval",
+            "pending_request": pending.get("request") if isinstance(pending, dict) else None,
+            "app_name": key,
+            "message": (
+                f"Consent for '{key}' cannot be self-granted by an agent. Ask the user to toggle permission "
+                "for this app in CoEdit Studio UI (or approve it through the trusted desktop session)."
+            ),
+        }
+    return set_user_consent(app_name=key, granted=True, scope=scope, note=note)
 
 
 @mcp.tool()
@@ -691,7 +767,25 @@ def scaffold_and_register_mcp(
     root = get_coedit_root()
     slug = sanitize_server_slug(app_name)
     mod_name = f"{slug.replace('-', '_')}_mcp"
-    target_dir = root / "mcp-servers" / "custom" / mod_name
+
+    # Consent must be established BEFORE any backup, file write, handshake test, or registration.
+    if not (
+        has_user_consent(slug, allow_all_desktop_fallback=False, required_scope="mcp-factory")
+        or has_user_consent("mcp-factory", allow_all_desktop_fallback=False, required_scope="mcp-factory")
+    ):
+        return {
+            "ok": False,
+            "error": "consent_required",
+            "message": (
+                f"Explicit user consent for '{slug}' (or 'mcp-factory') is required before scaffolding "
+                "or registering a custom MCP server."
+            ),
+        }
+
+    custom_root = (root / "mcp-servers" / "custom").resolve()
+    target_dir = (custom_root / mod_name).resolve()
+    if target_dir == custom_root or not target_dir.is_relative_to(custom_root):
+        return {"ok": False, "error": "invalid_scaffold_target"}
 
     # Backup pre-existing scaffold before overwriting
     if target_dir.exists() and any(target_dir.iterdir()):
@@ -703,6 +797,16 @@ def scaffold_and_register_mcp(
     tmpl_dir = root / "mcp-servers" / "templates"
     app_title = app_name.strip().title()
     exe = executable_name.strip() or slug
+
+    def _py_literal(value: str) -> str:
+        return json.dumps(str(value))
+
+    def _js_literal(value: str) -> str:
+        return json.dumps(str(value))
+
+    def _text_escape(value: str) -> str:
+        # Inner string content safe for both normal and triple-quoted string literals.
+        return json.dumps(str(value))[1:-1]
 
     if rt == "python":
         server_tmpl = (tmpl_dir / "python_fastmcp_server.py.tmpl").read_text(encoding="utf-8")
@@ -716,8 +820,9 @@ def scaffold_and_register_mcp(
             .replace("__UI_SYNC_TOOL__", ui_tool)
             .replace("__SERVER_TITLE__", f"coedit-{slug}")
             .replace("__APP_SLUG__", slug)
-            .replace("__APP_TITLE__", app_title)
-            .replace("__APP_EXE__", exe)
+            .replace("__APP_TITLE_LITERAL__", _py_literal(app_title))
+            .replace("__APP_EXE_LITERAL__", _py_literal(exe))
+            .replace("__APP_TITLE_TEXT__", _text_escape(app_title))
         )
         test_code = test_tmpl.replace("__MODULE_NAME__", mod_name)
 
@@ -736,8 +841,9 @@ def scaffold_and_register_mcp(
             server_tmpl
             .replace("__SERVER_TITLE__", f"coedit-{slug}")
             .replace("__APP_SLUG__", slug)
-            .replace("__APP_TITLE__", app_title)
-            .replace("__APP_EXE__", exe)
+            .replace("__APP_TITLE_LITERAL__", _js_literal(app_title))
+            .replace("__APP_EXE_LITERAL__", _js_literal(exe))
+            .replace("__APP_TITLE_TEXT__", _text_escape(app_title))
         )
         test_code = test_tmpl.replace("__MODULE_NAME__", mod_name)
         (target_dir / "server.mjs").write_text(server_code, encoding="utf-8")
@@ -846,6 +952,7 @@ def request_capability_install(
     reason: str,
     destination: str = "",
     license_note: str = "",
+    origin_slug: str = "",
 ) -> dict[str, Any]:
     """Request user confirmation to install an external skill, npm/npx CLI tool, plugin, or managed runtime."""
     created = create_capability_request(
@@ -855,6 +962,7 @@ def request_capability_install(
         reason=reason,
         destination=destination,
         license_note=license_note,
+        origin_slug=origin_slug,
     )
     if not created.get("ok"):
         return created

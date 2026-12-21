@@ -110,7 +110,7 @@ export function createOnboarding({ client, callbacks }) {
         st.detection = det;
         st.loading = false;
         const installedCli = (det.cliAgents || []).find((c) => c.installed);
-        st.selectedCli = det.workspaceProfile?.cliAgent || installedCli?.id || "agy";
+        st.selectedCli = det.workspaceProfile?.cliAgent || det.profile?.cliAgent || installedCli?.id || "agy";
         st.selectedApps = new Set((det.apps || []).filter((a) => a.installed).map((a) => a.id));
         st.customApps = [];
         const grants = det.consent?.grants || {};
@@ -694,7 +694,7 @@ export function createOnboarding({ client, callbacks }) {
           st.detection = det;
           st.loading = false;
           const installedCli = (det.cliAgents || []).find((c) => c.installed);
-          st.selectedCli = det.workspaceProfile?.cliAgent || installedCli?.id || "agy";
+          st.selectedCli = det.workspaceProfile?.cliAgent || det.profile?.cliAgent || installedCli?.id || "agy";
           st.selectedApps = new Set((det.apps || []).filter((a) => a.installed).map((a) => a.id));
           const grants = det.consent?.grants || {};
           st.consents = {};

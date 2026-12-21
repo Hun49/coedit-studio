@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import math
 import re
@@ -10,17 +11,26 @@ import statistics
 import subprocess
 import tempfile
 import textwrap
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
 from mcp.server.mcpserver import MCPServer
-from PIL import Image, ImageDraw, ImageFont
 
-from common.platform_paths import find_executable, get_coedit_root
+from common.platform_paths import find_executable, get_coedit_root, select_h264_encoder_args
 
 mcp = MCPServer("coedit-media")
+
+_WHISPER_LOCK = threading.Lock()
+_WHISPER_MODELS: dict[tuple[int, str, str, str], Any] = {}
+
+
+def _pil() -> tuple[Any, Any, Any]:
+    from PIL import Image, ImageDraw, ImageFont  # type: ignore
+
+    return Image, ImageDraw, ImageFont
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
 
@@ -169,7 +179,12 @@ def analyze_audio_beats(
     sample_rate = 16000
     try:
         proc = subprocess.run(
-            [ffmpeg, "-v", "error", "-i", str(src), "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "pipe:1"],
+            [
+                ffmpeg, "-v", "info", "-i", str(src),
+                "-filter_complex", "[0:a]aformat=sample_rates=16000:channel_layouts=mono,asplit=2[a][s];[s]silencedetect=n=-42dB:d=0.45[sout]",
+                "-map", "[a]", "-f", "s16le", "pipe:1",
+                "-map", "[sout]", "-f", "null", "-",
+            ],
             capture_output=True,
             timeout=120,
         )
@@ -184,13 +199,15 @@ def analyze_audio_beats(
         return {"ok": False, "error": "audio_too_short"}
 
     hop = 400  # 25ms frames (40 fps energy envelope)
-    win = 800  # 50ms RMS window
-    energies: list[float] = []
-    for i in range(0, len(samples) - win, hop):
-        sq = 0.0
-        for s in samples[i : i + win]:
-            sq += s * s
-        energies.append(math.sqrt(sq / win) / 32768.0)
+    win = 800  # 50ms RMS window = 2 adjacent 400-sample blocks
+    block_sq: list[float] = []
+    for i in range(0, len(samples) - hop + 1, hop):
+        chunk = samples[i : i + hop]
+        block_sq.append(float(sum(s * s for s in chunk)))
+    energies: list[float] = [
+        math.sqrt((block_sq[k] + block_sq[k + 1]) / win) / 32768.0
+        for k in range(len(block_sq) - 1)
+    ]
 
     if len(energies) < 8:
         return {"ok": False, "error": "audio_too_short"}
@@ -245,13 +262,9 @@ def analyze_audio_beats(
                 best_surge = surge
                 drop_sec = round(i * (hop / sample_rate), 3)
 
-    # Detect quiet/silence segments for tightening speech cuts
-    sil_res = subprocess.run(
-        [ffmpeg, "-i", str(src), "-af", "silencedetect=n=-42dB:d=0.45", "-vn", "-f", "null", "-"],
-        capture_output=True, text=True, timeout=60,
-    )
-    starts = [float(x) for x in re.findall(r"silence_start:\s*([0-9.]+)", sil_res.stderr)]
-    ends = [float(x) for x in re.findall(r"silence_end:\s*([0-9.]+)", sil_res.stderr)]
+    sil_stderr = proc.stderr.decode("utf-8", errors="ignore")
+    starts = [float(x) for x in re.findall(r"silence_start:\s*([0-9.]+)", sil_stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end:\s*([0-9.]+)", sil_stderr)]
     silences = [{"start": s, "end": e} for s, e in zip(starts, ends)]
 
     return {
@@ -290,6 +303,7 @@ def auto_cut_to_beats(
     fps: int = 30,
     cuts_per_n_beats: int = 2,
     target_profile: str = "ad-punchy",
+    quality: str = "final",
 ) -> dict[str, Any]:
     """Automatically cut and assemble input clips locked to detected music beats & energy drop, then normalize LUFS."""
     if not clips:
@@ -338,7 +352,7 @@ def auto_cut_to_beats(
         cut_clips.append(item)
 
     tmp_cut = Path(output_path).with_name(f".{Path(output_path).stem}_rawcut.mp4")
-    assembled = trim_concat_and_reframe(cut_clips, str(tmp_cut), width=width, height=height, fps=fps)
+    assembled = trim_concat_and_reframe(cut_clips, str(tmp_cut), width=width, height=height, fps=fps, quality=quality)
     if not assembled.get("ok"):
         return assembled
 
@@ -410,7 +424,14 @@ def transcribe_captions(
     out.mkdir(parents=True, exist_ok=True)
     stem = src.stem
 
-    model = WhisperModel(model_size, device="auto", compute_type="int8")
+    cache_key = (id(WhisperModel), str(model_size), "auto", "int8")
+    with _WHISPER_LOCK:
+        model = _WHISPER_MODELS.get(cache_key)
+        if model is None:
+            model = WhisperModel(model_size, device="auto", compute_type="int8")
+            if len(_WHISPER_MODELS) >= 3:
+                _WHISPER_MODELS.clear()
+            _WHISPER_MODELS[cache_key] = model
     segments_gen, info = model.transcribe(str(src), word_timestamps=True)
     words: list[dict[str, Any]] = []
     full_segments: list[dict[str, Any]] = []
@@ -486,8 +507,10 @@ def trim_concat_and_reframe(
     height: int = 1920,
     fps: int = 30,
     audio_path: str | None = None,
+    quality: str = "final",
+    max_workers: int = 4,
 ) -> dict[str, Any]:
-    """Assemble video/image clips into a single reframed MP4 (default 9:16 1080x1920)."""
+    """Assemble video/image clips into a single reframed MP4 (default 9:16 1080x1920) using parallel HW/fast segment encoding."""
     if not clips:
         return {"ok": False, "error": "empty_clips", "message": "Provide at least one clip."}
     if width <= 0 or height <= 0 or fps <= 0:
@@ -500,95 +523,115 @@ def trim_concat_and_reframe(
         return {"ok": False, "error": "invalid_dimensions", "width": width, "height": height}
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    enc_args = select_h264_encoder_args(ffmpeg, quality=quality)
+
+    def _build_and_encode_segment(idx: int, c: dict[str, Any], seg: Path) -> dict[str, Any] | None:
+        raw_path = str(c.get("path") or "")
+        if not raw_path.strip():
+            return {"ok": False, "error": "invalid_clip_spec", "clip_index": idx}
+        src = Path(raw_path)
+        if not src.exists():
+            return {"ok": False, "error": "missing_clip", "path": str(src)}
+
+        is_img = src.suffix.lower() in IMAGE_EXTS
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},setsar=1,fps={fps},format=yuv420p"
+        )
+
+        if is_img:
+            raw_dur = c.get("duration_sec")
+            dur = 3.0 if raw_dur is None else float(raw_dur)
+            if dur <= 0:
+                return {"ok": False, "error": "invalid_clip_duration", "clip_index": idx}
+            if c.get("ken_burns"):
+                frames = max(1, int(round(dur * fps)))
+                vf = (
+                    f"scale={int(width * 1.2)}:{int(height * 1.2)}:force_original_aspect_ratio=increase,"
+                    f"crop={int(width * 1.2)}:{int(height * 1.2)},"
+                    f"zoompan=z='min(zoom+0.0012,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps},"
+                    f"setsar=1,format=yuv420p"
+                )
+            cmd = [
+                ffmpeg, "-y",
+                "-loop", "1", "-t", str(dur), "-i", str(src),
+                "-f", "lavfi", "-t", str(dur), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-vf", vf,
+                *enc_args,
+                "-c:a", "aac", "-b:a", "192k", "-shortest",
+                str(seg),
+            ]
+        else:
+            probe = probe_media(str(src))
+            if not probe.get("ok"):
+                return probe
+            start = c.get("start_sec")
+            end = c.get("end_sec")
+            dur = c.get("duration_sec")
+            speed = float(c.get("speed") if c.get("speed") is not None else 1.0)
+            if speed <= 0:
+                return {"ok": False, "error": "invalid_clip_speed", "clip_index": idx, "speed": speed}
+            if dur is not None and float(dur) <= 0:
+                return {"ok": False, "error": "invalid_clip_duration", "clip_index": idx}
+
+            in_args: list[str] = []
+            if start is not None:
+                in_args += ["-ss", str(float(start))]
+            if end is not None and start is not None:
+                in_args += ["-t", str(max(0.05, float(end) - float(start)))]
+            elif dur is not None:
+                in_args += ["-t", str(float(dur))]
+
+            if speed != 1.0:
+                vf = f"setpts=PTS/{speed}," + vf
+
+            if probe.get("has_audio"):
+                af = _atempo_chain(speed)
+                cmd = [
+                    ffmpeg, "-y", *in_args, "-i", str(src),
+                    "-vf", vf, "-af", af,
+                    "-ar", "48000", "-ac", "2",
+                    *enc_args,
+                    "-c:a", "aac", "-b:a", "192k",
+                    str(seg),
+                ]
+            else:
+                seg_dur = float(dur or ((float(end) - float(start or 0)) if end is not None else probe["duration_sec"]) or 2.0) / speed
+                cmd = [
+                    ffmpeg, "-y", *in_args, "-i", str(src),
+                    "-f", "lavfi", "-t", str(max(0.1, seg_dur)), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                    "-vf", vf,
+                    *enc_args,
+                    "-c:a", "aac", "-b:a", "192k", "-shortest",
+                    str(seg),
+                ]
+
+        subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=180)
+        return None
 
     try:
         with tempfile.TemporaryDirectory(prefix="coedit_seg_") as tmp:
             tmp_dir = Path(tmp)
-            seg_paths: list[Path] = []
-            for idx, c in enumerate(clips):
-                raw_path = str(c.get("path") or "")
-                if not raw_path.strip():
-                    return {"ok": False, "error": "invalid_clip_spec", "clip_index": idx}
-                src = Path(raw_path)
-                if not src.exists():
-                    return {"ok": False, "error": "missing_clip", "path": str(src)}
-
-                seg = tmp_dir / f"seg_{idx:03d}.mp4"
-                is_img = src.suffix.lower() in IMAGE_EXTS
-                vf = (
-                    f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-                    f"crop={width}:{height},setsar=1,fps={fps},format=yuv420p"
-                )
-
-                if is_img:
-                    raw_dur = c.get("duration_sec")
-                    dur = 3.0 if raw_dur is None else float(raw_dur)
-                    if dur <= 0:
-                        return {"ok": False, "error": "invalid_clip_duration", "clip_index": idx}
-                    if c.get("ken_burns"):
-                        frames = max(1, int(round(dur * fps)))
-                        vf = (
-                            f"scale={int(width * 1.2)}:{int(height * 1.2)}:force_original_aspect_ratio=increase,"
-                            f"crop={int(width * 1.2)}:{int(height * 1.2)},"
-                            f"zoompan=z='min(zoom+0.0012,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps},"
-                            f"setsar=1,format=yuv420p"
-                        )
-                    cmd = [
-                        ffmpeg, "-y",
-                        "-loop", "1", "-t", str(dur), "-i", str(src),
-                        "-f", "lavfi", "-t", str(dur), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                        "-vf", vf,
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                        "-c:a", "aac", "-b:a", "192k", "-shortest",
-                        str(seg),
-                    ]
-                else:
-                    probe = probe_media(str(src))
-                    if not probe.get("ok"):
-                        return probe
-                    start = c.get("start_sec")
-                    end = c.get("end_sec")
-                    dur = c.get("duration_sec")
-                    speed = float(c.get("speed") if c.get("speed") is not None else 1.0)
-                    if speed <= 0:
-                        return {"ok": False, "error": "invalid_clip_speed", "clip_index": idx, "speed": speed}
-                    if dur is not None and float(dur) <= 0:
-                        return {"ok": False, "error": "invalid_clip_duration", "clip_index": idx}
-
-                    in_args: list[str] = []
-                    if start is not None:
-                        in_args += ["-ss", str(float(start))]
-                    if end is not None and start is not None:
-                        in_args += ["-t", str(max(0.05, float(end) - float(start)))]
-                    elif dur is not None:
-                        in_args += ["-t", str(float(dur))]
-
-                    if speed != 1.0:
-                        vf = f"setpts=PTS/{speed}," + vf
-
-                    if probe.get("has_audio"):
-                        af = _atempo_chain(speed)
-                        cmd = [
-                            ffmpeg, "-y", *in_args, "-i", str(src),
-                            "-vf", vf, "-af", af,
-                            "-ar", "48000", "-ac", "2",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                            "-c:a", "aac", "-b:a", "192k",
-                            str(seg),
-                        ]
-                    else:
-                        seg_dur = float(dur or ((float(end) - float(start or 0)) if end is not None else probe["duration_sec"]) or 2.0) / speed
-                        cmd = [
-                            ffmpeg, "-y", *in_args, "-i", str(src),
-                            "-f", "lavfi", "-t", str(max(0.1, seg_dur)), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                            "-vf", vf,
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                            "-c:a", "aac", "-b:a", "192k", "-shortest",
-                            str(seg),
-                        ]
-
-                subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=180)
-                seg_paths.append(seg)
+            seg_paths = [tmp_dir / f"seg_{idx:03d}.mp4" for idx in range(len(clips))]
+            workers = max(1, min(int(max_workers or 4), len(clips), 4))
+            if workers == 1:
+                for idx, c in enumerate(clips):
+                    err = _build_and_encode_segment(idx, c, seg_paths[idx])
+                    if err:
+                        return err
+            else:
+                errors: dict[int, dict[str, Any]] = {}
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futs = {
+                        pool.submit(_build_and_encode_segment, idx, c, seg_paths[idx]): idx
+                        for idx, c in enumerate(clips)
+                    }
+                    for fut in as_completed(futs):
+                        err = fut.result()
+                        if err:
+                            errors[futs[fut]] = err
+                if errors:
+                    return errors[min(errors.keys())]
 
             concat_txt = tmp_dir / "concat.txt"
             concat_txt.write_text(
@@ -763,6 +806,7 @@ def _parse_subtitles(sub_path: Path) -> list[dict[str, Any]]:
 
 
 def _pick_font(size: int) -> Any:
+    _, _, ImageFont = _pil()
     font_candidates = [
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
@@ -779,7 +823,7 @@ def _pick_font(size: int) -> Any:
     return ImageFont.load_default()
 
 
-def _wrap_caption_text(text: str, draw: ImageDraw.ImageDraw, font: Any, max_width: int) -> str:
+def _wrap_caption_text(text: str, draw: Any, font: Any, max_width: int) -> str:
     wrapped_lines: list[str] = []
     for raw_line in text.splitlines() or [""]:
         words = raw_line.split()
@@ -800,6 +844,7 @@ def _wrap_caption_text(text: str, draw: ImageDraw.ImageDraw, font: Any, max_widt
 
 
 def _render_fullframe_caption_png(text: str, video_w: int, video_h: int, margin_bottom: int, out_png: Path) -> None:
+    Image, ImageDraw, _ = _pil()
     font_size = max(28, int(video_w * 0.052))
     font = _pick_font(font_size)
     canvas = Image.new("RGBA", (video_w, video_h), (0, 0, 0, 0))
@@ -817,7 +862,7 @@ def _render_fullframe_caption_png(text: str, video_w: int, video_h: int, margin_
     tx = (video_w - tw) // 2 - bbox[0]
     ty = by0 + pad_y - bbox[1]
     draw.multiline_text((tx, ty), wrapped, font=font, fill=(255, 255, 255, 255), align="center", stroke_width=3, stroke_fill=(0, 0, 0, 255))
-    canvas.save(str(out_png), format="PNG")
+    canvas.save(str(out_png), format="PNG", compress_level=1)
 
 
 @mcp.tool()
@@ -826,14 +871,16 @@ def apply_captions_and_look(
     output_path: str,
     subtitle_path: str | None = None,
     look_preset: str = "crisp-clean",
+    quality: str = "final",
 ) -> dict[str, Any]:
-    """Apply a color look preset and burn .ass or .srt captions via native libass or scalable Pillow concat overlay."""
+    """Apply a color look preset and burn .ass or .srt captions via native libass or parallel Pillow concat overlay."""
     src = Path(video_path)
     if not src.exists():
         return {"ok": False, "error": "file_not_found", "path": video_path}
     ffmpeg = _ffmpeg()
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    enc_args = select_h264_encoder_args(ffmpeg, quality=quality)
 
     looks = _load_presets().get("color_looks", {})
     base_filters: list[str] = []
@@ -870,10 +917,12 @@ def apply_captions_and_look(
                     margin_bottom = int(vh * 0.24) if vh > vw else int(vh * 0.10)
 
                     with tempfile.TemporaryDirectory(prefix="coedit_cap_track_") as tmp:
+                        Image, _, _ = _pil()
                         tmp_dir = Path(tmp)
                         blank_png = tmp_dir / "blank.png"
-                        Image.new("RGBA", (vw, vh), (0, 0, 0, 0)).save(str(blank_png), format="PNG")
+                        Image.new("RGBA", (vw, vh), (0, 0, 0, 0)).save(str(blank_png), format="PNG", compress_level=1)
 
+                        render_jobs: list[tuple[str, Path]] = []
                         lines: list[str] = []
                         cursor = 0.0
                         last_file = blank_png
@@ -884,7 +933,7 @@ def apply_captions_and_look(
                                 lines.append(_concat_file_line(blank_png))
                                 lines.append(f"duration {s - cursor:.3f}")
                             cue_png = tmp_dir / f"cue_{idx:04d}.png"
-                            _render_fullframe_caption_png(cue["text"], vw, vh, margin_bottom, cue_png)
+                            render_jobs.append((cue["text"], cue_png))
                             lines.append(_concat_file_line(cue_png))
                             lines.append(f"duration {e - s:.3f}")
                             last_file = cue_png
@@ -894,6 +943,14 @@ def apply_captions_and_look(
                             lines.append(f"duration {max(0.05, v_dur - cursor):.3f}")
                             last_file = blank_png
                         lines.append(_concat_file_line(last_file))
+
+                        if len(render_jobs) > 1:
+                            with ThreadPoolExecutor(max_workers=min(4, len(render_jobs))) as cue_pool:
+                                cue_futs = [cue_pool.submit(_render_fullframe_caption_png, txt, vw, vh, margin_bottom, cpath) for txt, cpath in render_jobs]
+                                for cf in as_completed(cue_futs):
+                                    cf.result()
+                        elif render_jobs:
+                            _render_fullframe_caption_png(render_jobs[0][0], vw, vh, margin_bottom, render_jobs[0][1])
 
                         track_txt = tmp_dir / "overlay_track.txt"
                         track_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -909,7 +966,7 @@ def apply_captions_and_look(
                             "-f", "concat", "-safe", "0", "-i", str(track_txt),
                             "-filter_complex", fc,
                             "-map", "[vout]", "-map", "0:a?",
-                            "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                            *enc_args,
                             "-c:a", "copy", "-movflags", "+faststart", str(out),
                         ]
                         subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=240)
@@ -935,7 +992,7 @@ def apply_captions_and_look(
         cmd = [
             ffmpeg, "-y", "-i", str(src),
             "-vf", ",".join(base_filters),
-            "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+            *enc_args,
             "-c:a", "copy", "-movflags", "+faststart", str(out),
         ]
         subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=240)
@@ -974,6 +1031,7 @@ def create_thumbnail_or_poster(
     """Generate a high-contrast thumbnail or poster PNG using Pillow with gradient scrim and bold typography."""
     if width <= 0 or height <= 0:
         return {"ok": False, "error": "invalid_dimensions", "width": width, "height": height}
+    Image, ImageDraw, _ = _pil()
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1047,6 +1105,7 @@ def export_timeline_interchange(
 
     if width <= 0 or height <= 0:
         return {"ok": False, "error": "invalid_dimensions", "width": width, "height": height}
+    Image, ImageDraw, _ = _pil()
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     selected_fmt = "otio" if (format.strip().lower() == "otio" or out.suffix.lower() == ".otio") else "fcpxml"

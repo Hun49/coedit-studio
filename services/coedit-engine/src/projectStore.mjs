@@ -1,12 +1,12 @@
 import crypto from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, realpathSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, unlink, utimes } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import Busboy from "busboy";
 import { buildAugmentedEnv, findBinary, normalizeSlug, resolveInside } from "./envPath.mjs";
-import { clearProjectQaState, writeJsonAtomic } from "./stateStore.mjs";
+import { clearProjectQaState, withNamedMutex, writeJsonAtomic } from "./stateStore.mjs";
 
 export { writeJsonAtomic };
 
@@ -69,10 +69,37 @@ export function classifyFileKind(filePath) {
 
 const projectWriteQueues = new Map();
 
+export function safeProjectSlug(slug) {
+  const clean = String(slug || "")
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "");
+  return clean || "untitled";
+}
+
+function pathEntryExists(targetPath) {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSymlinkPath(targetPath) {
+  try {
+    return lstatSync(targetPath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 export function withProjectLock(coeditRoot, slug, fn) {
   const key = `${path.resolve(coeditRoot)}:${slug}`;
+  const mutexName = `proj_${safeProjectSlug(slug)}.mutex`;
   const prev = projectWriteQueues.get(key) || Promise.resolve();
-  const next = prev.then(fn, fn);
+  const run = () => withNamedMutex(coeditRoot, mutexName, fn, { timeoutMs: 15000, staleMs: 30000 });
+  const next = prev.then(run, run);
   const cleanup = next.then(
     () => {
       if (projectWriteQueues.get(key) === cleanup) projectWriteQueues.delete(key);
@@ -83,6 +110,108 @@ export function withProjectLock(coeditRoot, slug, fn) {
   );
   projectWriteQueues.set(key, cleanup);
   return next;
+}
+
+function resolveCanonicalRoots(coeditRoot) {
+  const lexRoot = path.resolve(coeditRoot);
+  const lexProjects = path.join(lexRoot, "projects");
+  let realRoot;
+  let realProjects;
+  try {
+    realRoot = realpathSync(lexRoot);
+    realProjects = realpathSync(lexProjects);
+  } catch {
+    return null;
+  }
+  if (realProjects !== path.join(realRoot, "projects")) return null;
+  const pst = statSync(realProjects);
+  if (!pst.isDirectory()) return null;
+  return { lexRoot, realRoot, realProjects };
+}
+
+/**
+ * Resolve an existing project directory with canonical symlink containment.
+ * Rejects traversal, symlinked project directories, and symlinked buckets.
+ */
+export function resolveProjectDir(coeditRoot, slug) {
+  const raw = String(slug || "");
+  if (!raw || raw === "." || raw === ".." || raw.includes("/") || raw.includes("\\") || raw.includes("\0")) {
+    return null;
+  }
+  const roots = resolveCanonicalRoots(coeditRoot);
+  if (!roots) return null;
+  const expectedProj = path.resolve(roots.realProjects, raw);
+  if (expectedProj === roots.realProjects || !expectedProj.startsWith(roots.realProjects + path.sep)) {
+    return null;
+  }
+  let realProj;
+  try {
+    realProj = realpathSync(expectedProj);
+  } catch {
+    return null;
+  }
+  if (realProj !== expectedProj) return null;
+  try {
+    if (!statSync(realProj).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  return { projDir: realProj, ...roots };
+}
+
+function resolveBucketDir(projectInfo, bucket, { create = false } = {}) {
+  const bucketDir = path.join(projectInfo.projDir, bucket);
+  if (!pathEntryExists(bucketDir)) {
+    if (!create) return null;
+    try {
+      mkdirSync(bucketDir, { recursive: true });
+    } catch {
+      return null;
+    }
+  }
+  if (isSymlinkPath(bucketDir)) return null;
+  let realBucket;
+  try {
+    realBucket = realpathSync(bucketDir);
+  } catch {
+    return null;
+  }
+  if (realBucket !== bucketDir) return null;
+  try {
+    if (!statSync(realBucket).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  return realBucket;
+}
+
+
+function resolveProjectFile(projectInfo, bucket, fileName, { createBucket = false } = {}) {
+  const bucketDir = resolveBucketDir(projectInfo, bucket, { create: createBucket });
+  if (!bucketDir) return null;
+  const expected = resolveInside(bucketDir, fileName);
+  if (!expected) return null;
+  let realFull;
+  try {
+    realFull = realpathSync(expected);
+  } catch {
+    return null;
+  }
+  if (realFull !== expected) return null;
+  if (!realFull.startsWith(bucketDir + path.sep)) return null;
+  try {
+    const st = statSync(realFull);
+    if (!st.isFile()) return null;
+    return { full: realFull, stat: st };
+  } catch {
+    return null;
+  }
+}
+
+function safeFsPath(rootDir, name) {
+  const full = path.join(rootDir, name);
+  if (isSymlinkPath(full)) return null;
+  return full;
 }
 
 const PROJECT_INDEX_BY_ROOT = new Map();
@@ -141,9 +270,11 @@ async function mapWithConcurrency(items, limit, worker) {
 
 export async function updateProjectJsonLocked(coeditRoot, slug, updaterFn) {
   return withProjectLock(coeditRoot, slug, async () => {
-    const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-    if (!projDir || !existsSync(projDir)) return null;
-    const pjson = path.join(projDir, "project.json");
+    const projectInfo = resolveProjectDir(coeditRoot, slug);
+    if (!projectInfo) return null;
+    const projDir = projectInfo.projDir;
+    const pjson = safeFsPath(projDir, "project.json");
+    if (!pjson) return null;
     const state = await readJsonFileAsync(pjson, { slug, phase: "intake" });
     const nextState = (await updaterFn(state)) || state;
     await writeJsonAtomic(pjson, nextState);
@@ -163,6 +294,12 @@ function timestampSuffix() {
 
 async function listBucketFilesAsync(projDir, bucket) {
   const dir = path.join(projDir, bucket);
+  if (isSymlinkPath(dir)) return [];
+  try {
+    if (realpathSync(dir) !== dir) return [];
+  } catch {
+    return [];
+  }
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -190,11 +327,13 @@ async function listBucketFilesAsync(projDir, bucket) {
 }
 
 async function computeProjectSummary(coeditRoot, slug, cacheMap = getWorkspaceProjectIndex(coeditRoot)) {
-  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir) return null;
+  const projectInfo = resolveProjectDir(coeditRoot, slug);
+  if (!projectInfo) return null;
+  const projDir = projectInfo.projDir;
 
-  const pjsonPath = path.join(projDir, "project.json");
-  const msgPath = path.join(projDir, "messages.json");
+  const pjsonPath = safeFsPath(projDir, "project.json");
+  const msgPath = safeFsPath(projDir, "messages.json");
+  if (!pjsonPath || !msgPath) return null;
   const [projDirSt, pjSt, msgSt, inSt, prevSt, outSt] = await Promise.all([
     safeStat(projDir),
     safeStat(pjsonPath),
@@ -348,18 +487,21 @@ export async function listProjects(coeditRoot) {
 }
 
 export async function createProject(coeditRoot, { name = "", prompt = "", uniqueSuffix = true } = {}) {
-  const baseSlug = normalizeSlug(name || (prompt ? prompt.split(/\s+/).slice(0, 4).join("-") : "project")).slice(0, 36);
+  const baseSlug = normalizeSlug(name || (prompt ? prompt.split(/\s+/).slice(0, 4).join("-") : "project")).slice(0, 36) || "untitled";
   const finalSlug = uniqueSuffix ? `${baseSlug}-${timestampSuffix()}` : baseSlug;
   let unique = finalSlug;
   let counter = 2;
-  const projectsRoot = path.join(coeditRoot, "projects");
+  const lexRoot = path.resolve(coeditRoot);
+  const projectsRoot = path.join(lexRoot, "projects");
   await mkdir(projectsRoot, { recursive: true });
-  while (existsSync(path.join(projectsRoot, unique))) {
+  const roots = resolveCanonicalRoots(lexRoot);
+  if (!roots) throw new Error("unsafe_workspace_projects_root");
+  while (pathEntryExists(path.join(projectsRoot, unique))) {
     unique = `${finalSlug}-${counter}`;
     counter += 1;
   }
 
-  const projDir = path.join(projectsRoot, unique);
+  const projDir = path.join(roots.realProjects, unique);
   await Promise.all(
     ["inputs", "working", "preview", "outputs"].map((sub) => mkdir(path.join(projDir, sub), { recursive: true }))
   );
@@ -390,8 +532,9 @@ export async function createProject(coeditRoot, { name = "", prompt = "", unique
 }
 
 export async function getProjectTurnContext(coeditRoot, slug) {
-  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir || !existsSync(projDir)) return null;
+  const projectInfo = resolveProjectDir(coeditRoot, slug);
+  if (!projectInfo) return null;
+  const projDir = projectInfo.projDir;
   const [state, inputs] = await Promise.all([
     readJsonFileAsync(path.join(projDir, "project.json"), {
       slug,
@@ -405,20 +548,25 @@ export async function getProjectTurnContext(coeditRoot, slug) {
 }
 
 export async function getProjectDetail(coeditRoot, slug) {
-  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir || !existsSync(projDir)) return null;
+  const projectInfo = resolveProjectDir(coeditRoot, slug);
+  if (!projectInfo) return null;
+  const projDir = projectInfo.projDir;
 
-  const qaReportPath = path.join(projDir, "qa-report.md");
+  const pjsonPath = safeFsPath(projDir, "project.json");
+  const briefPath = safeFsPath(projDir, "brief.json");
+  const messagesPath = safeFsPath(projDir, "messages.json");
+  const qaReportPath = safeFsPath(projDir, "qa-report.md");
+  if (!pjsonPath || !messagesPath) return null;
   const [state, brief, messagesDoc, qaReport, inputs, working, preview, outputs] = await Promise.all([
-    readJsonFileAsync(path.join(projDir, "project.json"), {
+    readJsonFileAsync(pjsonPath, {
       slug,
       title: slug,
       phase: "intake",
       history: [],
     }),
-    readJsonFileAsync(path.join(projDir, "brief.json"), null),
-    readJsonFileAsync(path.join(projDir, "messages.json"), { slug, messages: [] }),
-    readFile(qaReportPath, "utf8").catch(() => ""),
+    briefPath ? readJsonFileAsync(briefPath, null) : Promise.resolve(null),
+    readJsonFileAsync(messagesPath, { slug, messages: [] }),
+    qaReportPath ? readFile(qaReportPath, "utf8").catch(() => "") : Promise.resolve(""),
     listBucketFilesAsync(projDir, "inputs"),
     listBucketFilesAsync(projDir, "working"),
     listBucketFilesAsync(projDir, "preview"),
@@ -454,8 +602,9 @@ export async function updateProjectTitle(coeditRoot, slug, title) {
 
 export async function deleteProject(coeditRoot, slug) {
   return withProjectLock(coeditRoot, slug, async () => {
-    const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-    if (!projDir || !existsSync(projDir)) return false;
+    const projectInfo = resolveProjectDir(coeditRoot, slug);
+    if (!projectInfo) return false;
+    const projDir = projectInfo.projDir;
     await rm(projDir, { recursive: true, force: true });
     invalidateProjectCache(coeditRoot, slug);
     await clearProjectQaState(coeditRoot, projDir).catch(() => 0);
@@ -465,8 +614,9 @@ export async function deleteProject(coeditRoot, slug) {
 
 export async function syncProjectMediaCounters(coeditRoot, slug) {
   return updateProjectJsonLocked(coeditRoot, slug, async (state) => {
-    const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-    if (!projDir) return state;
+    const projectInfo = resolveProjectDir(coeditRoot, slug);
+    if (!projectInfo) return state;
+    const projDir = projectInfo.projDir;
     const [inputs, previews, outputs] = await Promise.all([
       listBucketFilesAsync(projDir, "inputs"),
       listBucketFilesAsync(projDir, "preview"),
@@ -486,9 +636,12 @@ export async function syncProjectMediaCounters(coeditRoot, slug) {
 
 export function appendProjectMessage(coeditRoot, slug, message) {
   return withProjectLock(coeditRoot, slug, async () => {
-    const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-    if (!projDir || !existsSync(projDir)) return null;
-    const msgPath = path.join(projDir, "messages.json");
+    const projectInfo = resolveProjectDir(coeditRoot, slug);
+    if (!projectInfo) return null;
+    const projDir = projectInfo.projDir;
+    const msgPath = safeFsPath(projDir, "messages.json");
+    const pjson = safeFsPath(projDir, "project.json");
+    if (!msgPath || !pjson) return null;
     const doc = await readJsonFileAsync(msgPath, { slug, messages: [] });
     if (!Array.isArray(doc.messages)) doc.messages = [];
     const entry = {
@@ -505,7 +658,6 @@ export function appendProjectMessage(coeditRoot, slug, message) {
     doc.messages.push(entry);
     await writeJsonAtomic(msgPath, doc);
 
-    const pjson = path.join(projDir, "project.json");
     const state = await readJsonFileAsync(pjson, { slug, phase: "intake" });
     if (!state.user_prompt && entry.role === "user" && entry.content.trim()) {
       state.user_prompt = entry.content.trim();
@@ -540,18 +692,18 @@ function reserveUniqueDestPath(dir, rawFilename) {
 }
 
 export async function importFilePaths(coeditRoot, slug, filePaths, { authorizedPaths = null } = {}) {
-  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir || !existsSync(projDir)) {
+  const projectInfo = resolveProjectDir(coeditRoot, slug);
+  if (!projectInfo) {
     return { ok: false, error: "project_not_found" };
   }
-  const inputsDir = path.join(projDir, "inputs");
-  await mkdir(inputsDir, { recursive: true });
+  const projDir = projectInfo.projDir;
+  const inputsDir = resolveBucketDir(projectInfo, "inputs", { create: true });
+  if (!inputsDir) {
+    return { ok: false, error: "unsafe_project_bucket" };
+  }
 
   const resolvedCoeditRoot = path.resolve(coeditRoot);
-  let realCoeditRoot = resolvedCoeditRoot;
-  try {
-    realCoeditRoot = realpathSync(resolvedCoeditRoot);
-  } catch {}
+  const realCoeditRoot = projectInfo.realRoot;
   const rawStateDir = path.join(resolvedCoeditRoot, ".coedit");
   let realStateDir = path.join(realCoeditRoot, ".coedit");
   try {
@@ -631,14 +783,16 @@ export async function importFilePaths(coeditRoot, slug, filePaths, { authorizedP
 }
 
 export function handleMultipartUpload(req, coeditRoot, slug, { maxFileBytes = 4 * 1024 * 1024 * 1024 } = {}) {
-  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir || !existsSync(projDir)) {
+  const projectInfo = resolveProjectDir(coeditRoot, slug);
+  if (!projectInfo) {
     return Promise.resolve({ ok: false, error: "project_not_found" });
   }
-  const inputsDir = path.join(projDir, "inputs");
+  const inputsDir = resolveBucketDir(projectInfo, "inputs", { create: true });
+  if (!inputsDir) {
+    return Promise.resolve({ ok: false, error: "unsafe_project_bucket" });
+  }
 
   return (async () => {
-    await mkdir(inputsDir, { recursive: true });
     return new Promise((resolve) => {
     const bb = Busboy({
       headers: req.headers,
@@ -729,46 +883,45 @@ export function streamProjectMedia(req, res, coeditRoot, slug, bucket, fileName)
     res.end(JSON.stringify({ ok: false, error: "invalid_bucket" }));
     return;
   }
-  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir || !existsSync(projDir)) {
+  const projectInfo = resolveProjectDir(coeditRoot, slug);
+  if (!projectInfo) {
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: false, error: "project_not_found" }));
     return;
   }
-  const bucketDir = path.join(projDir, bucket);
-  const full = resolveInside(bucketDir, fileName);
-  if (!full || !existsSync(full)) {
+  const bucketDir = resolveBucketDir(projectInfo, bucket);
+  if (!bucketDir) {
+    const lexBucket = path.join(projectInfo.projDir, bucket);
+    const symlinkBucket = pathEntryExists(lexBucket);
+    res.writeHead(symlinkBucket ? 403 : 404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error: symlinkBucket ? "symlink_outside_project" : "media_not_found" }));
+    return;
+  }
+  const lexicalFull = resolveInside(bucketDir, fileName);
+  if (!lexicalFull) {
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: false, error: "media_not_found" }));
     return;
   }
-  try {
-    const realBucket = realpathSync(bucketDir);
-    const realFull = realpathSync(full);
-    if (realFull !== realBucket && !realFull.startsWith(realBucket + path.sep)) {
+  if (pathEntryExists(lexicalFull)) {
+    let realFull = null;
+    try {
+      realFull = realpathSync(lexicalFull);
+    } catch {}
+    if (!realFull || realFull !== lexicalFull) {
       res.writeHead(403, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: "symlink_outside_project" }));
       return;
     }
-  } catch {
+  }
+  const resolvedFile = resolveProjectFile(projectInfo, bucket, fileName);
+  if (!resolvedFile) {
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: false, error: "media_not_found" }));
     return;
   }
-
-  let st;
-  try {
-    st = statSync(full);
-    if (!st.isFile()) {
-      res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: "media_not_a_file" }));
-      return;
-    }
-  } catch {
-    res.writeHead(404);
-    res.end();
-    return;
-  }
+  const full = resolvedFile.full;
+  const st = resolvedFile.stat;
 
   const ext = path.extname(full).toLowerCase();
   const contentType = MIME_BY_EXT[ext] || "application/octet-stream";
@@ -889,24 +1042,15 @@ export async function getOrCreateMediaThumbnail(
   if (!["inputs", "preview", "outputs"].includes(bucket)) {
     return { ok: false, status: 400, error: "invalid_bucket" };
   }
-  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir || !existsSync(projDir)) {
+  const projectInfo = resolveProjectDir(coeditRoot, slug);
+  if (!projectInfo) {
     return { ok: false, status: 404, error: "project_not_found" };
   }
-  const bucketDir = path.join(projDir, bucket);
-  const full = resolveInside(bucketDir, fileName);
-  if (!full || !existsSync(full)) {
+  const resolvedFile = resolveProjectFile(projectInfo, bucket, fileName);
+  if (!resolvedFile) {
     return { ok: false, status: 404, error: "media_not_found" };
   }
-  try {
-    const realBucket = realpathSync(bucketDir);
-    const realFull = realpathSync(full);
-    if (realFull !== realBucket && !realFull.startsWith(realBucket + path.sep)) {
-      return { ok: false, status: 403, error: "symlink_outside_project" };
-    }
-  } catch {
-    return { ok: false, status: 404, error: "media_not_found" };
-  }
+  const full = resolvedFile.full;
 
   const kind = classifyFileKind(full);
   if (kind === "image") {
@@ -916,11 +1060,18 @@ export async function getOrCreateMediaThumbnail(
     return { ok: false, status: 415, error: "thumbnail_not_supported_for_kind", kind };
   }
 
-  const st = await safeStat(full);
-  if (!st) return { ok: false, status: 404, error: "media_not_found" };
+  const st = resolvedFile.stat;
   const hash = crypto.createHash("sha1").update(`${full}:${st.size}:${st.mtimeMs}`).digest("hex").slice(0, 16);
-  const thumbsDir = path.join(coeditRoot, ".coedit", "thumbs");
+  const thumbsDir = path.join(path.resolve(coeditRoot), ".coedit", "thumbs");
   await mkdir(thumbsDir, { recursive: true });
+  try {
+    const expectedThumbs = path.join(projectInfo.realRoot, ".coedit", "thumbs");
+    if (isSymlinkPath(path.join(projectInfo.realRoot, ".coedit")) || isSymlinkPath(thumbsDir) || realpathSync(thumbsDir) !== expectedThumbs) {
+      return { ok: false, status: 500, error: "unsafe_thumbnail_cache" };
+    }
+  } catch {
+    return { ok: false, status: 500, error: "unsafe_thumbnail_cache" };
+  }
   const thumbFile = path.join(thumbsDir, `${hash}.jpg`);
   const cachedThumb = await safeStat(thumbFile);
   if (cachedThumb && cachedThumb.size > 0) {

@@ -41,6 +41,128 @@ if (!serverModule) {
 
 const isWin = process.platform === "win32";
 const workspaceRoot = process.env.COEDIT_ROOT ? path.resolve(process.env.COEDIT_ROOT) : repoRoot;
+
+function normalizeServerToken(raw) {
+  const clean = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.py$|\.mjs$|\.js$/i, "")
+    .replace(/[\\/]server$/i, "");
+  const base = clean.includes("/") || clean.includes("\\") ? path.basename(clean) : clean;
+  if (base === "coedit_pc_control" || base === "coedit-pc-control" || base === "pc_control" || base === "pc-control" || base === "pc") {
+    return "pc";
+  }
+  return base.replace(/^coedit[_-]/, "").replace(/_/g, "-");
+}
+
+function getDisabledOrPrunedServers(rootDir, modArg) {
+  const disabled = new Set();
+  for (const envKey of ["COEDIT_DISABLED_SERVERS", "COEDIT_PRUNED_SERVERS"]) {
+    const raw = process.env[envKey];
+    if (raw) {
+      for (const item of String(raw).split(",")) {
+        const norm = normalizeServerToken(item);
+        if (norm) disabled.add(norm);
+      }
+    }
+  }
+  const profPath = path.join(rootDir, ".coedit", "workspace_profile.json");
+  if (existsSync(profPath)) {
+    try {
+      const prof = JSON.parse(readFileSync(profPath, "utf8"));
+      for (const item of prof?.disabledServers || []) {
+        const norm = normalizeServerToken(item);
+        if (norm) disabled.add(norm);
+      }
+    } catch {}
+  }
+  const targetNorm = normalizeServerToken(modArg);
+  return { disabled: Boolean(targetNorm && disabled.has(targetNorm)), shortName: targetNorm || modArg };
+}
+
+function runDisabledMcpStub(shortName) {
+  let buf = "";
+  const writeMsg = (obj) => {
+    process.stdout.write(`${JSON.stringify(obj)}\n`);
+  };
+  const handleJsonRpc = (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.id === undefined || msg.id === null) return;
+    const method = String(msg.method || "");
+    if (method === "initialize") {
+      writeMsg({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          protocolVersion: msg.params?.protocolVersion || "2024-11-05",
+          capabilities: { tools: {} },
+          serverInfo: { name: `coedit-${shortName}-disabled`, version: "0.6.0-beta.2" },
+        },
+      });
+    } else if (method === "tools/list") {
+      writeMsg({ jsonrpc: "2.0", id: msg.id, result: { tools: [] } });
+    } else if (method === "resources/list") {
+      writeMsg({ jsonrpc: "2.0", id: msg.id, result: { resources: [] } });
+    } else if (method === "prompts/list") {
+      writeMsg({ jsonrpc: "2.0", id: msg.id, result: { prompts: [] } });
+    } else if (method === "ping") {
+      writeMsg({ jsonrpc: "2.0", id: msg.id, result: {} });
+    } else if (method === "tools/call") {
+      writeMsg({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                error: "server_disabled_or_pruned",
+                server: shortName,
+                message: `CoEdit MCP server '${shortName}' is currently disabled or pruned on this workspace.`,
+              }),
+            },
+          ],
+          isError: true,
+        },
+      });
+    } else {
+      writeMsg({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      });
+    }
+  };
+
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() ?? "";
+    for (const ln of lines) {
+      const trimmed = ln.trim();
+      if (!trimmed || /^content-length:/i.test(trimmed)) continue;
+      try {
+        handleJsonRpc(JSON.parse(trimmed));
+      } catch {}
+    }
+  });
+  process.stdin.on("end", () => {
+    if (buf.trim()) {
+      try {
+        handleJsonRpc(JSON.parse(buf.trim()));
+      } catch {}
+    }
+    process.exit(0);
+  });
+  process.stdin.resume();
+}
+
+const serverState = getDisabledOrPrunedServers(workspaceRoot, serverModule);
+if (serverState.disabled) {
+  runDisabledMcpStub(serverState.shortName);
+} else {
 const toolsRoot = process.env.COEDIT_TOOLS_DIR
   ? path.resolve(process.env.COEDIT_TOOLS_DIR)
   : path.join(os.homedir(), ".coedit", "tools");
@@ -155,3 +277,4 @@ child.on("exit", (code, signal) => {
     process.exit(code ?? 0);
   }
 });
+}

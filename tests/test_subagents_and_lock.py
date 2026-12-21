@@ -64,6 +64,8 @@ def test_five_specialist_plugin_subagents_are_valid() -> None:
         assert isinstance(fm.get("description"), str) and len(str(fm["description"])) > 20
         # Avoid hardcoded brittle tool lists that can hang subagents across hosts
         assert "tools" not in fm
+        expected_model = "flash" if md_path.stem in {"coedit_qa_reviewer", "coedit_app_controller"} else "inherit"
+        assert fm.get("model") == expected_model
         for skill_ref in fm.get("skills", []):
             rel = str(skill_ref).lstrip("/")
             assert (REPO_ROOT / rel / "SKILL.md").exists(), f"Missing skill {rel} in {md_path.name}"

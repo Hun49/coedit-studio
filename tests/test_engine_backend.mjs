@@ -842,7 +842,7 @@ test("Settings server toggles, CLI profile persistence, secrets priority, verify
 
   try {
     const verifyHealth = await client.health();
-    assert.equal(verifyHealth.version, "0.5.0-beta.1");
+    assert.equal(verifyHealth.version, "0.6.0-beta.2");
 
     // 1. User-saved secrets.env overrides ambient shell env in buildAugmentedEnv
     saveCoeditSecrets(tmpRoot, { GEMINI_API_KEY: "AIza-user-saved-override" });
@@ -2084,7 +2084,7 @@ test("Audit #7 Test Coverage: CoEditClient SDK lifecycle, HTTP 400/413/416/multi
   }
 });
 
-test("Beta 0.5.0-beta.1 readiness: sanitized diagnostics API and coedit-website verification", async () => {
+test("Beta 0.6.0-beta.2 readiness: sanitized diagnostics API and coedit-website verification", async () => {
   const tmpRoot = createTempWorkspace();
   const tmpSessionsDir = mkdtempSync(path.join(os.tmpdir(), "coedit_beta_sess_"));
   const prevUiSessDir = process.env.COEDIT_UI_SESSIONS_DIR;
@@ -2099,7 +2099,7 @@ test("Beta 0.5.0-beta.1 readiness: sanitized diagnostics API and coedit-website 
 
     const diag = await client.diagnostics();
     assert.equal(diag.ok, true);
-    assert.equal(diag.version, "0.5.0-beta.1");
+    assert.equal(diag.version, "0.6.0-beta.2");
     assert.equal(diag.providers?.GEMINI_API_KEY, true);
     assert.ok(Array.isArray(diag.cliAgents) && diag.cliAgents.length >= 5);
     assert.ok(diag.serversSummary && diag.serversSummary.total >= 9);
@@ -2135,6 +2135,430 @@ test("Beta 0.5.0-beta.1 readiness: sanitized diagnostics API and coedit-website 
     if (prevUiSessDir === undefined) delete process.env.COEDIT_UI_SESSIONS_DIR;
     else process.env.COEDIT_UI_SESSIONS_DIR = prevUiSessDir;
     rmSync(tmpSessionsDir, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Phase 1 speed: Orchestrator prunes uninstalled desktop bridges and exposes session prewarm", async () => {
+  const { AgentOrchestrator } = await import("../services/coedit-engine/src/agentOrchestrator.mjs");
+  const tmpRoot = createTempWorkspace();
+  const seenEnvs = [];
+  const fakeSpawn = (_exe, _args, opts) => {
+    seenEnvs.push(opts.env);
+    const proc = new EventEmitter();
+    proc.killed = false;
+    proc.stdin = new PassThrough();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    proc.kill = () => {
+      proc.killed = true;
+    };
+    return proc;
+  };
+  try {
+    const orch = new AgentOrchestrator({
+      coeditRoot: tmpRoot,
+      emitEvent: () => {},
+      spawnFn: fakeSpawn,
+      getDiscoverySnapshot: () => ({
+        apps: [
+          { id: "ffmpeg_media", installed: true },
+          { id: "blender", installed: false },
+          { id: "capcut", installed: true },
+          { id: "davinci_resolve", installed: false },
+          { id: "photoshop", installed: false },
+          { id: "after_effects", installed: false },
+          { id: "premiere_pro", installed: false },
+          { id: "illustrator", installed: false },
+        ],
+      }),
+    });
+
+    const engine = await createCoeditEngine({ coeditRoot: tmpRoot, port: 0, spawnFn: fakeSpawn });
+    try {
+      const client = new CoEditClient({ baseUrl: engine.url, token: engine.token });
+      const created = await client.createProject({ name: "Prune & Warm Test" });
+      await client.setServerEnabled("pc", false);
+      const warmSkipped = await client.prewarmProject(created.project.slug, "opencode");
+      assert.equal(warmSkipped.ok, true);
+      assert.equal(warmSkipped.skipped, "non_warm_driver");
+
+      // Create the project in orch root test directly by using same slug
+      await orch.prewarmSession(created.project.slug, { driver: "agy" });
+      assert.equal(seenEnvs.length, 1);
+      assert.equal(seenEnvs[0].COEDIT_DISABLED_SERVERS, "pc");
+      assert.deepEqual(seenEnvs[0].COEDIT_PRUNED_SERVERS.split(",").sort(), ["adobe", "blender", "resolve"]);
+      orch.shutdown();
+    } finally {
+      await engine.close();
+    }
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Phase 2 render speed: shared Remotion studio cache avoids per-project npm installs", async () => {
+  const { ensureRemotionStudioCache, getRemotionCacheStatus, getToolchainStatus } = await import(
+    "../services/coedit-engine/src/toolManager.mjs"
+  );
+  const tmpRoot = createTempWorkspace();
+  const tmpTools = mkdtempSync(path.join(os.tmpdir(), "coedit_rem_tools_"));
+  const prevToolsDir = process.env.COEDIT_TOOLS_DIR;
+  process.env.COEDIT_TOOLS_DIR = tmpTools;
+
+  try {
+    mkdirSync(path.join(tmpRoot, "templates", "remotion-studio"), { recursive: true });
+    writeFileSync(
+      path.join(tmpRoot, "templates", "remotion-studio", "package.json"),
+      JSON.stringify({ name: "coedit-remotion-studio", dependencies: { "@remotion/cli": "^4.0.0" } })
+    );
+
+    const before = getRemotionCacheStatus(tmpRoot);
+    assert.equal(before.ready, false);
+
+    // Pre-create npm binary and simulate cache installation via fake spawnImpl
+    const fakeBin = path.join(tmpTools, "bin");
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeNpm = path.join(fakeBin, process.platform === "win32" ? "npm.cmd" : "npm");
+    writeFileSync(fakeNpm, "echo fake npm", { mode: 0o755 });
+
+    let npmCalls = 0;
+    const fakeSpawn = (cmd, args, opts) => {
+      npmCalls += 1;
+      assert.ok(String(cmd).includes("npm"));
+      assert.ok(args.includes("install") || args.includes("ci"));
+      const proc = new EventEmitter();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      setTimeout(() => {
+        mkdirSync(path.join(opts.cwd, "node_modules", "@remotion", "cli"), { recursive: true });
+        writeFileSync(path.join(opts.cwd, "node_modules", "@remotion", "cli", "package.json"), "{}");
+        proc.emit("close", 0);
+      }, 15);
+      return proc;
+    };
+
+    const res1 = await ensureRemotionStudioCache({ coeditRoot: tmpRoot, spawnImpl: fakeSpawn, verifyIfPresent: true });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.ready, true);
+    assert.equal(res1.skippedInstall, false);
+    assert.equal(npmCalls, 1);
+
+    // Second call hits shared cache without spawning npm install again
+    const res2 = await ensureRemotionStudioCache({ coeditRoot: tmpRoot, spawnImpl: fakeSpawn, verifyIfPresent: true });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.skippedInstall, true);
+    assert.equal(npmCalls, 1);
+
+    const status = getToolchainStatus(tmpRoot);
+    assert.equal(status.remotionStudioCache?.ready, true);
+  } finally {
+    if (prevToolsDir === undefined) delete process.env.COEDIT_TOOLS_DIR;
+    else process.env.COEDIT_TOOLS_DIR = prevToolsDir;
+    rmSync(tmpTools, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Phase 3 orchestration: Express speedProfile persists via /api/profile and injects Turn-1 fast prompt guidance", async () => {
+  const { createCoeditEngine } = await import("../services/coedit-engine/src/server.mjs");
+  const { AgentOrchestrator } = await import("../services/coedit-engine/src/agentOrchestrator.mjs");
+  const tmpRoot = createTempWorkspace();
+  const engine = await createCoeditEngine({ coeditRoot: tmpRoot, port: 0 });
+  const authHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${engine.token}` };
+  try {
+    const badRes = await fetch(`${engine.url}/api/profile`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ speedProfile: "ludicrous" }),
+    });
+    assert.equal(badRes.status, 400);
+
+    const okRes = await fetch(`${engine.url}/api/profile`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ speedProfile: "express" }),
+    });
+    assert.equal(okRes.status, 200);
+    const saved = await okRes.json();
+    assert.equal(saved.profile.speedProfile, "express");
+
+    const diagRes = await fetch(`${engine.url}/api/diagnostics`, {
+      headers: { Authorization: `Bearer ${engine.token}` },
+    });
+    assert.equal(diagRes.status, 200);
+    const diag = await diagRes.json();
+    assert.equal(diag.speedProfile, "express");
+
+    const projRes = await fetch(`${engine.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ name: "Express Reel" }),
+    });
+    const created = await projRes.json();
+    const orch = new AgentOrchestrator({ coeditRoot: tmpRoot, onEvent: () => {} });
+    const firstPrompt = await orch._buildTurnPrompt(created.project.slug, "Cut my 9:16 teaser", true, { isSteer: false });
+    const steerPrompt = await orch._buildTurnPrompt(created.project.slug, "Make it punchier", false, { isSteer: true });
+    assert.match(firstPrompt, /\[Speed Mode: EXPRESS\]/);
+    assert.match(steerPrompt, /\[Speed Mode: EXPRESS\]/);
+    orch.shutdown();
+  } finally {
+    await engine.close();
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Runtime CLI fix: JSON error payloads surface clearly and driver switches isolate per-driver session IDs", async () => {
+  const ocErrEv = parseDriverStreamLine(
+    "opencode",
+    JSON.stringify({
+      type: "error",
+      sessionID: "ses_abc123",
+      error: { type: "provider.auth", message: "This model is not available in your country", status: 403 },
+    })
+  );
+  assert.equal(ocErrEv.length, 1);
+  assert.equal(ocErrEv[0].kind, "result");
+  assert.equal(ocErrEv[0].status, "ERROR");
+  assert.match(ocErrEv[0].error, /not available in your country \(HTTP 403\)/);
+
+  const tmpRoot = createTempWorkspace();
+  const seenSpawns = [];
+  const mixedSpawn = (cmd, args) => {
+    seenSpawns.push({ cmd: String(cmd), args: [...args] });
+    if (String(cmd).includes("opencode")) {
+      const proc = new EventEmitter();
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+        proc.emit("close", 1);
+      };
+      setTimeout(() => {
+        proc.stdout.write(
+          JSON.stringify({
+            type: "error",
+            sessionID: "ses_opencode_only_99",
+            error: { message: "This model is not available in your country", status: 403 },
+          }) + "\n"
+        );
+        proc.emit("close", 1);
+      }, 15);
+      return proc;
+    }
+    return makeMockAgySpawn()(cmd, args);
+  };
+
+  const events = [];
+  const { AgentOrchestrator } = await import("../services/coedit-engine/src/agentOrchestrator.mjs");
+  const { createProject, getProjectDetail } = await import("../services/coedit-engine/src/projectStore.mjs");
+  const orch = new AgentOrchestrator({
+    coeditRoot: tmpRoot,
+    spawnFn: mixedSpawn,
+    emitEvent: (event, data) => events.push({ event, data }),
+  });
+  try {
+    const project = await createProject(tmpRoot, { name: "Driver Switch Fix" });
+    await orch.sendChatMessage({ slug: project.slug, prompt: "First attempt via opencode", driver: "opencode" });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const afterFail = await getProjectDetail(tmpRoot, project.slug);
+    const errMsg = afterFail.messages.find((m) => m.role === "assistant");
+    assert.equal(errMsg.status, "error");
+    assert.match(errMsg.content, /opencode failed \(exit code 1\): This model is not available in your country \(HTTP 403\)/);
+    assert.ok(events.some((e) => e.event === "agent.error" && e.data?.message?.includes("HTTP 403")));
+    assert.equal(afterFail.state.conversation_driver, "opencode");
+    assert.equal(afterFail.state.conversation_ids?.opencode, "ses_opencode_only_99");
+
+    // Switching the SAME project to `agy` must NOT pass OpenCode's `ses_...` ID to `agy --conversation`
+    const agyRes = await orch.sendChatMessage({ slug: project.slug, prompt: "Continue with agy", driver: "agy" });
+    assert.equal(agyRes.ok, true);
+    await new Promise((r) => setTimeout(r, 60));
+
+    const agyCall = seenSpawns.find((s) => s.cmd.includes("agy"));
+    assert.ok(agyCall);
+    assert.equal(agyCall.args.includes("--conversation"), false, `Unexpected --conversation passed to agy: ${agyCall.args.join(" ")}`);
+  } finally {
+    orch.shutdown();
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("CLI catalog & per-driver provider/model/effort selection across opencode, agy, codex, claude, gemini", async () => {
+  const {
+    parseAgyModelsOutput,
+    parseOpenCodeModelsOutput,
+    parseCodexModelsCache,
+    discoverCliModels,
+    formatCliSelectionBadge,
+  } = await import("../services/coedit-engine/src/cliCatalog.mjs");
+  const { AgentOrchestrator } = await import("../services/coedit-engine/src/agentOrchestrator.mjs");
+  const { createCoeditEngine } = await import("../services/coedit-engine/src/server.mjs");
+
+  // 1. Parsers for agy, opencode, codex
+  const agyParsed = parseAgyModelsOutput(
+    "\r⠋ Fetching available models...\r\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+  );
+  assert.equal(agyParsed.models.length, 2);
+  assert.equal(agyParsed.models[0].id, "gemini-4-hydrogen-high");
+  assert.ok(agyParsed.models[0].efforts.includes("xhigh"));
+
+  const ocParsed = parseOpenCodeModelsOutput(
+    "google/gemini-3.1-pro-preview\nopencode/big-pickle\nopencode-go/kimi-k3.1-pro\nopencode-go/glm-5.4\n",
+    {
+      "opencode-go": {
+        models: {
+          "kimi-k3.1-pro": {
+            name: "Kimi K3.1 Pro",
+            reasoning: true,
+            reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
+          },
+          "glm-5.4": { name: "GLM 5.4", reasoning: false },
+        },
+      },
+    }
+  );
+  assert.deepEqual(
+    ocParsed.providers.map((p) => p.id),
+    ["opencode-go", "opencode", "google"]
+  );
+  const kimi = ocParsed.models.find((m) => m.id === "opencode-go/kimi-k3.1-pro");
+  assert.equal(kimi.label, "Kimi K3.1 Pro");
+  assert.deepEqual(kimi.efforts, ["default", "low", "high", "max"]);
+  const glm = ocParsed.models.find((m) => m.id === "opencode-go/glm-5.4");
+  assert.deepEqual(glm.efforts, ["default"]);
+
+  const cxParsed = parseCodexModelsCache({
+    models: [
+      { slug: "gpt-hidden", display_name: "Hidden", visibility: "hide", supported_reasoning_levels: [{ effort: "high" }] },
+      { slug: "gpt-6-luna", display_name: "GPT-6-Luna", visibility: "list", supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }] },
+    ],
+  });
+  assert.equal(cxParsed.models.length, 1);
+  assert.equal(cxParsed.models[0].id, "gpt-6-luna");
+  assert.deepEqual(cxParsed.models[0].efforts, ["default", "low", "high"]);
+
+  // 2. Command resolution with model & effort across all 5 CLIs
+  const agyCmd = resolveDriverCommand("agy", { coeditRoot: repoRoot, slug: "demo", model: "gemini-4-hydrogen-medium", effort: "medium" });
+  assert.equal(agyCmd.args[agyCmd.args.indexOf("--model") + 1], "gemini-4-hydrogen-medium");
+  assert.equal(agyCmd.args[agyCmd.args.indexOf("--effort") + 1], "medium");
+
+  const ocCmd = resolveDriverCommand("opencode", { coeditRoot: repoRoot, slug: "demo", model: "opencode-go/kimi-k3.1-pro", effort: "high" });
+  assert.equal(ocCmd.args[ocCmd.args.indexOf("-m") + 1], "opencode-go/kimi-k3.1-pro#high");
+
+  const ocDefaultEff = resolveDriverCommand("opencode", { coeditRoot: repoRoot, slug: "demo", model: "opencode-go/kimi-k3.1-pro", effort: "default" });
+  assert.equal(ocDefaultEff.args[ocDefaultEff.args.indexOf("-m") + 1], "opencode-go/kimi-k3.1-pro");
+
+  const clCmd = resolveDriverCommand("claude", { coeditRoot: repoRoot, slug: "demo", model: "opus", effort: "max" });
+  assert.equal(clCmd.args[clCmd.args.indexOf("--model") + 1], "opus");
+  assert.equal(clCmd.args[clCmd.args.indexOf("--effort") + 1], "max");
+
+  const cxCmd = resolveDriverCommand("codex", { coeditRoot: repoRoot, slug: "demo", model: "gpt-6-luna", effort: "xhigh" });
+  assert.equal(cxCmd.args[cxCmd.args.indexOf("-m") + 1], "gpt-6-luna");
+  assert.equal(cxCmd.args[cxCmd.args.indexOf("-c") + 1], 'model_reasoning_effort="xhigh"');
+
+  const gmCmd = resolveDriverCommand("gemini", { coeditRoot: repoRoot, slug: "demo", model: "gemini-2.5-pro", effort: "" });
+  assert.equal(gmCmd.args[gmCmd.args.indexOf("-m") + 1], "gemini-2.5-pro");
+  assert.equal(gmCmd.args.at(-1), "--prompt");
+
+  assert.equal(formatCliSelectionBadge("opencode", { model: "opencode-go/kimi-k3.1-pro", effort: "high" }), "kimi-k3.1-pro · high");
+
+  // 3. Cached discovery + Engine /api/profile cliSettings merging + /api/cli/models + Orchestrator arg passing
+  const tmpRoot = createTempWorkspace();
+  let execCalls = 0;
+  const fakeCache = new Map();
+  const cat1 = await discoverCliModels({
+    coeditRoot: tmpRoot,
+    driver: "opencode",
+    cache: fakeCache,
+    discoverySnapshot: { cliAgents: [{ id: "opencode", executable: "/fake/opencode" }] },
+    cachePaths: { opencodeModelsJson: [], codexModelsJson: [], claudeSettingsJson: [], geminiSettingsJson: [] },
+    execImpl: async () => {
+      execCalls += 1;
+      return { stdout: "opencode-go/kimi-k3.1-pro\nopencode/big-pickle\n", stderr: "" };
+    },
+  });
+  assert.equal(cat1.drivers.opencode.models.length, 2);
+  await discoverCliModels({
+    coeditRoot: tmpRoot,
+    driver: "opencode",
+    cache: fakeCache,
+    execImpl: async () => {
+      execCalls += 1;
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(execCalls, 1);
+
+  const engine = await createCoeditEngine({ coeditRoot: tmpRoot, port: 0 });
+  const auth = { "Content-Type": "application/json", Authorization: `Bearer ${engine.token}` };
+  try {
+    const cliModelsRes = await fetch(`${engine.url}/api/cli/models?driver=gemini`, {
+      headers: { Authorization: `Bearer ${engine.token}` },
+    });
+    assert.equal(cliModelsRes.status, 200);
+    const cliModelsJson = await cliModelsRes.json();
+    assert.equal(cliModelsJson.ok, true);
+    assert.ok(cliModelsJson.drivers.gemini);
+
+    const badPatch = await fetch(`${engine.url}/api/profile`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ cliSettings: "bad" }),
+    });
+    assert.equal(badPatch.status, 400);
+
+    await fetch(`${engine.url}/api/profile`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        cliAgent: "opencode",
+        cliSettings: { opencode: { provider: "opencode-go", model: "opencode-go/kimi-k3.1-pro", effort: "high" } },
+      }),
+    });
+    const mergeRes = await fetch(`${engine.url}/api/profile`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        cliSettings: { agy: { model: "gemini-4-hydrogen-medium", effort: "medium" } },
+      }),
+    });
+    const merged = await mergeRes.json();
+    assert.equal(merged.profile.cliSettings.opencode.model, "opencode-go/kimi-k3.1-pro");
+    assert.equal(merged.profile.cliSettings.opencode.effort, "high");
+    assert.equal(merged.profile.cliSettings.agy.model, "gemini-4-hydrogen-medium");
+    assert.equal(merged.profile.cliSettings.agy.effort, "medium");
+
+    const spawns = [];
+    const mockSpawn = (cmd, args) => {
+      spawns.push({ cmd: String(cmd), args: [...args] });
+      const proc = new EventEmitter();
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+        proc.emit("close", 0);
+      };
+      setTimeout(() => {
+        proc.stdout.write(JSON.stringify({ sessionID: "oc-m1", part: { text: "ok" } }) + "\n");
+        proc.emit("close", 0);
+      }, 10);
+      return proc;
+    };
+    const orch = new AgentOrchestrator({ coeditRoot: tmpRoot, spawnFn: mockSpawn, emitEvent: () => {} });
+    const { createProject } = await import("../services/coedit-engine/src/projectStore.mjs");
+    const proj = await createProject(tmpRoot, { name: "Model Flag Check" });
+    await orch.sendChatMessage({ slug: proj.slug, prompt: "hi" });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].args[spawns[0].args.indexOf("-m") + 1], "opencode-go/kimi-k3.1-pro#high");
+    orch.shutdown();
+  } finally {
+    await engine.close();
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

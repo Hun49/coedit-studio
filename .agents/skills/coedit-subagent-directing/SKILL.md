@@ -17,6 +17,13 @@ When calling `invoke_subagent` across `coedit_designer`, `coedit_media_editor`, 
 
 Serialize GUI focus cleanly via `acquire_ui_lock` / `release_ui_lock` before any desktop automation, while running pure render/design/voiceover tracks concurrently.
 
+## 1b. Turn-1 Scene & Asset Sharding (Fast Parallel Path)
+
+When a brief has multiple scenes, graphics, or audio lines, shard from Turn 1 instead of blocking sequentially:
+- **Batch GenAI Calls Together**: Use `batch_generate_assets` or kick off async `start_video_jobs` immediately alongside image/TTS tasks and collect with `wait_for_video_jobs`.
+- **Fast Draft Previews First**: Pass `quality="preview"` (`540x960 @ 24–30fps` / hardware H.264 / EEVEE 12-sample `stage_and_render_preview`) for `projects/<slug>/preview/` and reserve `quality="final"` (`1080x1920 @ 60fps` / high-sample Cycles) for `outputs/`.
+- **Shard Independent Workers**: Run off-screen `coedit_media_editor`, `coedit_designer`, and headless `coedit_3d_artist` tracks simultaneously; invoke `coedit_qa_reviewer` once drafts land using single-pass `inspect_video_qc` (optionally producing `contact_sheet_png` / `cut_frames_png` in one pass).
+
 ## 2. Live Mid-Work Steering Protocol
 
 When a user sends a prompt while production is underway (`[Mid-Task Course Adjustment from User]`):

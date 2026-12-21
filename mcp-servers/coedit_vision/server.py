@@ -5,19 +5,26 @@ from __future__ import annotations
 import array
 import json
 import math
+import os
 import re
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageGrab, ImageStat, UnidentifiedImageError
 
 from common.consent_store import record_qa_verification
 from common.platform_paths import find_executable, is_linux, is_macos, is_windows
 
 mcp = MCPServer("coedit-vision")
+
+
+def _pil_all() -> tuple[Any, Any, Any, Any, Any, Any, Any]:
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageGrab, ImageStat, UnidentifiedImageError  # type: ignore
+
+    return Image, ImageChops, ImageDraw, ImageFilter, ImageGrab, ImageStat, UnidentifiedImageError
 
 _ASPECT_RATIOS: dict[str, float] = {
     "9:16": 9.0 / 16.0,
@@ -72,6 +79,7 @@ def _compose_grid_from_frames(
     valid_items = [(ts, fp) for ts, fp in frame_items if fp.exists() and fp.stat().st_size > 0]
     if not valid_items:
         return 0
+    Image, _, ImageDraw, _, _, _, _ = _pil_all()
     rows = max(1, math.ceil(len(frame_items) / cols))
     thumb_w = 320
     thumb_h = max(120, int(round(thumb_w * (vh / max(1, vw)))))
@@ -81,7 +89,10 @@ def _compose_grid_from_frames(
     for idx, (ts, frame_path) in enumerate(frame_items):
         if not frame_path.exists() or frame_path.stat().st_size <= 0:
             continue
-        tile = Image.open(frame_path).convert("RGBA").resize((thumb_w, thumb_h), Image.Resampling.LANCZOS)
+        im = Image.open(frame_path)
+        if im.size != (thumb_w, thumb_h):
+            im = im.resize((thumb_w, thumb_h), Image.Resampling.BILINEAR)
+        tile = im.convert("RGBA")
         if safe_zone_9x16 and vh > vw:
             overlay = Image.new("RGBA", (thumb_w, thumb_h), (0, 0, 0, 0))
             od = ImageDraw.Draw(overlay)
@@ -104,6 +115,56 @@ def _compose_grid_from_frames(
     output_png.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(str(output_png), format="PNG")
     return rendered
+
+
+def _extract_frames_parallel(
+    ffmpeg: str,
+    src: Path,
+    timestamps: list[float],
+    tmp_dir: Path,
+    *,
+    prefix: str = "f",
+    thumb_w: int = 320,
+    max_workers: int | None = None,
+) -> list[tuple[float, Path]]:
+    """Extract evenly-downscaled JPEG frames concurrently across worker processes."""
+    if not timestamps:
+        return []
+    workers = max_workers or min(6, max(2, os.cpu_count() or 4), len(timestamps))
+
+    def _grab(idx_ts: tuple[int, float]) -> tuple[float, Path]:
+        idx, ts = idx_ts
+        fp = tmp_dir / f"{prefix}_{idx:03d}.jpg"
+        subprocess.run(
+            [
+                ffmpeg, "-y", "-v", "error", "-ss", f"{ts:.3f}", "-i", str(src),
+                "-vframes", "1", "-vf", f"scale={thumb_w}:-2:flags=fast_bilinear",
+                "-q:v", "3", str(fp),
+            ],
+            capture_output=True, text=True, timeout=30,
+        )
+        return ts, fp
+
+    if workers <= 1 or len(timestamps) == 1:
+        return [_grab(item) for item in enumerate(timestamps)]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_grab, enumerate(timestamps)))
+
+
+def _select_cut_timestamps(scene_ts: list[float], duration: float, max_frames: int) -> list[float]:
+    picks: list[float] = [0.0]
+    for t in scene_ts:
+        if all(abs(t - p) > 0.25 for p in picks):
+            picks.append(round(min(max(0.0, t + 0.05), max(0.0, duration - 0.05)), 3))
+    if duration > 0.2 and all(abs(duration - 0.1 - p) > 0.25 for p in picks):
+        picks.append(round(max(0.0, duration - 0.1), 3))
+
+    if len(picks) < 4 and duration > 0.4:
+        for i in range(1, 4):
+            cand = round((duration * i) / 4.0, 3)
+            if all(abs(cand - p) > 0.2 for p in picks):
+                picks.append(cand)
+    return sorted(picks)[: max(1, max_frames)]
 
 
 @mcp.tool()
@@ -144,14 +205,7 @@ def extract_contact_sheet(
     out = Path(output_png)
     with tempfile.TemporaryDirectory(prefix="coedit_frames_") as tmp:
         tmp_dir = Path(tmp)
-        items: list[tuple[float, Path]] = []
-        for idx, ts in enumerate(timestamps):
-            fp = tmp_dir / f"f_{idx:03d}.png"
-            subprocess.run(
-                [ffmpeg, "-y", "-ss", str(ts), "-i", str(src), "-vframes", "1", str(fp)],
-                capture_output=True, text=True, timeout=30,
-            )
-            items.append((ts, fp))
+        items = _extract_frames_parallel(ffmpeg, src, timestamps, tmp_dir, prefix="f")
         rendered = _compose_grid_from_frames(items, vw, vh, out, cols=cols, safe_zone_9x16=safe_zone_9x16)
         if rendered == 0:
             return {"ok": False, "error": "no_frames_extracted", "path": video_path}
@@ -206,32 +260,12 @@ def extract_cut_frames(
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "scene_detect_timeout", "path": video_path}
     scene_ts = [float(t) for t in re.findall(r"pts_time:([0-9.]+)", sc_res.stderr)]
-
-    picks: list[float] = [0.0]
-    for t in scene_ts:
-        if all(abs(t - p) > 0.25 for p in picks):
-            picks.append(round(min(max(0.0, t + 0.05), max(0.0, duration - 0.05)), 3))
-    if duration > 0.2 and all(abs(duration - 0.1 - p) > 0.25 for p in picks):
-        picks.append(round(max(0.0, duration - 0.1), 3))
-
-    if len(picks) < 4 and duration > 0.4:
-        for i in range(1, 4):
-            cand = round((duration * i) / 4.0, 3)
-            if all(abs(cand - p) > 0.2 for p in picks):
-                picks.append(cand)
-    picks = sorted(picks)[:max_frames]
+    picks = _select_cut_timestamps(scene_ts, duration, max_frames)
 
     out = Path(output_png)
     with tempfile.TemporaryDirectory(prefix="coedit_cuts_") as tmp:
         tmp_dir = Path(tmp)
-        items: list[tuple[float, Path]] = []
-        for idx, ts in enumerate(picks):
-            fp = tmp_dir / f"c_{idx:03d}.png"
-            subprocess.run(
-                [ffmpeg, "-y", "-ss", str(ts), "-i", str(src), "-vframes", "1", str(fp)],
-                capture_output=True, text=True, timeout=30,
-            )
-            items.append((ts, fp))
+        items = _extract_frames_parallel(ffmpeg, src, picks, tmp_dir, prefix="c")
         rendered = _compose_grid_from_frames(items, vw, vh, out, cols=min(4, len(items)), safe_zone_9x16=safe_zone_9x16)
         if rendered == 0:
             return {"ok": False, "error": "no_frames_extracted", "path": video_path}
@@ -278,6 +312,7 @@ def render_audio_waveform_png(
     samples.frombytes(proc.stdout)
     if not samples:
         return {"ok": False, "error": "empty_audio_samples"}
+    Image, _, ImageDraw, _, _, _, _ = _pil_all()
     duration = len(samples) / 8000.0
 
     img = Image.new("RGB", (width, height), (15, 23, 42))
@@ -324,6 +359,7 @@ def create_storyboard_sheet(
     if not panels:
         return {"ok": False, "error": "empty_panels"}
 
+    Image, _, ImageDraw, _, _, _, _ = _pil_all()
     cols = min(4, len(panels))
     rows = math.ceil(len(panels) / cols)
     card_w, card_h = 340, 480
@@ -388,8 +424,18 @@ def _parse_audio_qc_stderr(
 
 
 @mcp.tool()
-def inspect_video_qc(video_path: str, expected_aspect: str | None = None) -> dict[str, Any]:
-    """Run automated video/audio QC: black frames, frozen frames, silence gaps, LUFS loudness, true peak, aspect."""
+def inspect_video_qc(
+    video_path: str,
+    expected_aspect: str | None = None,
+    contact_sheet_png: str = "",
+    cut_frames_png: str = "",
+    scene_threshold: float = 0.22,
+    max_frames: int = 12,
+    cols: int = 4,
+    rows: int = 3,
+    safe_zone_9x16: bool = False,
+) -> dict[str, Any]:
+    """Run automated video/audio QC in a single pass, with optional contact-sheet & cut-frame grids."""
     if expected_aspect is not None and expected_aspect not in _ASPECT_RATIOS:
         return {
             "ok": False,
@@ -433,36 +479,100 @@ def inspect_video_qc(video_path: str, expected_aspect: str | None = None) -> dic
     lufs: float | None = None
     true_peak: float | None = None
     silence_hits: list[str] = []
+    scan_failed = False
+    scan_error: str | None = None
+    scan_exit_code: int | None = None
+    want_cuts = bool(str(cut_frames_png or "").strip()) and bool(v_stream)
+    want_sheet = bool(str(contact_sheet_png or "").strip()) and bool(v_stream)
+    scene_ts: list[float] = []
     if v_stream or a_stream:
-        # Run a single FFmpeg pass decoding both video & audio filters together when both exist.
+        # Run a single FFmpeg pass scanning video QC, optional scene-cut detection, and audio filters together.
         qc_cmd = [ffmpeg, "-i", str(src)]
-        if v_stream:
+        if v_stream and want_cuts:
+            qc_cmd += [
+                "-filter_complex",
+                f"[0:v]split=2[v1][v2];[v1]blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.5[vq];[v2]select='gt(scene,{scene_threshold})',showinfo,nullsink",
+                "-map", "[vq]",
+            ]
+        elif v_stream:
             qc_cmd += ["-vf", "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=-60dB:d=1.5"]
         else:
             qc_cmd += ["-vn"]
         if a_stream:
-            qc_cmd += ["-af", "silencedetect=n=-50dB:d=1.8,ebur128=peak=true"]
+            if v_stream and want_cuts:
+                qc_cmd += ["-map", "0:a", "-af", "silencedetect=n=-50dB:d=1.8,ebur128=peak=true"]
+            else:
+                qc_cmd += ["-af", "silencedetect=n=-50dB:d=1.8,ebur128=peak=true"]
         else:
             qc_cmd += ["-an"]
         qc_cmd += ["-f", "null", "-"]
         try:
             qc_proc = subprocess.run(qc_cmd, capture_output=True, text=True, timeout=180 if (v_stream and a_stream) else 120)
             qc_log = qc_proc.stderr or ""
-            if v_stream:
-                black_hits = re.findall(r"black_duration:([0-9.]+)", qc_log)
-                freeze_hits = re.findall(r"freeze_duration:([0-9.]+)", qc_log)
-                if black_hits:
-                    warnings.append(f"Detected {len(black_hits)} black segment(s): {black_hits}.")
-                if freeze_hits and duration > 2.0:
-                    warnings.append(f"Detected {len(freeze_hits)} frozen video segment(s): {freeze_hits}.")
-            if a_stream:
-                lufs, true_peak, silence_hits = _parse_audio_qc_stderr(qc_log, duration, warnings)
+            scan_exit_code = int(getattr(qc_proc, "returncode", 1) or 0)
+            if scan_exit_code != 0:
+                scan_failed = True
+                scan_error = "ffmpeg_qc_failed"
+                tail = qc_log.strip().splitlines()[-3:]
+                detail = f": {' | '.join(tail)[:400]}" if tail else ""
+                warnings.append(f"FFmpeg media stream QC scan failed with exit code {scan_exit_code}{detail}")
+            else:
+                if v_stream:
+                    black_hits = re.findall(r"black_duration:([0-9.]+)", qc_log)
+                    freeze_hits = re.findall(r"freeze_duration:([0-9.]+)", qc_log)
+                    if want_cuts:
+                        scene_ts = [float(t) for t in re.findall(r"pts_time:([0-9.]+)", qc_log)]
+                    if black_hits:
+                        warnings.append(f"Detected {len(black_hits)} black segment(s): {black_hits}.")
+                    if freeze_hits and duration > 2.0:
+                        warnings.append(f"Detected {len(freeze_hits)} frozen video segment(s): {freeze_hits}.")
+                if a_stream:
+                    lufs, true_peak, silence_hits = _parse_audio_qc_stderr(qc_log, duration, warnings)
         except subprocess.TimeoutExpired:
+            scan_failed = True
+            scan_error = "ffmpeg_qc_timeout"
             warnings.append("Media stream QC scan timed out.")
+        except OSError as exc:
+            scan_failed = True
+            scan_error = "ffmpeg_qc_failed"
+            warnings.append(f"FFmpeg media stream QC scan could not start: {exc}")
+
+    extras: dict[str, Any] = {}
+    if want_sheet or want_cuts:
+        sheet_ts: list[float] = []
+        cut_ts: list[float] = []
+        if want_sheet:
+            cnt = max(1, max(1, cols) * max(1, rows))
+            sheet_ts = [round((duration * i) / max(1, cnt - 1), 3) if cnt > 1 and duration > 0 else 0.0 for i in range(cnt)]
+            if duration > 0.1 and cnt > 1:
+                sheet_ts[-1] = max(0.0, round(duration - 0.08, 3))
+        if want_cuts:
+            cut_ts = _select_cut_timestamps(scene_ts, duration, max_frames)
+        unique_ts = sorted({round(t, 3) for t in [*sheet_ts, *cut_ts]})
+        with tempfile.TemporaryDirectory(prefix="coedit_qc_grids_") as tmp:
+            fetched = _extract_frames_parallel(ffmpeg, src, unique_ts, Path(tmp), prefix="q")
+            by_ts = {round(ts, 3): fp for ts, fp in fetched}
+            if want_sheet:
+                s_out = Path(contact_sheet_png)
+                s_items = [(ts, by_ts[round(ts, 3)]) for ts in sheet_ts if round(ts, 3) in by_ts]
+                s_rendered = _compose_grid_from_frames(s_items, vw, vh, s_out, cols=max(1, cols), safe_zone_9x16=safe_zone_9x16)
+                if s_rendered > 0:
+                    s_res = {"ok": True, "status": "generated", "qa_gate": "diagnostic_only", "output_png": str(s_out), "frames_extracted": s_rendered}
+                    record_qa_verification(str(src), "contact_sheet", {**s_res, "diagnostic_only": True})
+                    extras["contact_sheet_png"] = str(s_out)
+            if want_cuts:
+                c_out = Path(cut_frames_png)
+                c_items = [(ts, by_ts[round(ts, 3)]) for ts in cut_ts if round(ts, 3) in by_ts]
+                c_rendered = _compose_grid_from_frames(c_items, vw, vh, c_out, cols=min(4, max(1, len(c_items))), safe_zone_9x16=safe_zone_9x16)
+                if c_rendered > 0:
+                    c_res = {"ok": True, "status": "generated", "qa_gate": "diagnostic_only", "output_png": str(c_out), "frames_extracted": c_rendered, "detected_scene_changes": len(scene_ts)}
+                    record_qa_verification(str(src), "cut_frames", {**c_res, "diagnostic_only": True})
+                    extras["cut_frames_png"] = str(c_out)
+                    extras["detected_scene_changes"] = len(scene_ts)
 
     result = {
-        "ok": True,
-        "passed": len(warnings) == 0,
+        "ok": not scan_failed,
+        "passed": (not scan_failed) and len(warnings) == 0,
         "warnings": warnings,
         "audio_present": bool(a_stream),
         "aspect_check": aspect_check,
@@ -471,7 +581,10 @@ def inspect_video_qc(video_path: str, expected_aspect: str | None = None) -> dic
         "integrated_lufs": lufs,
         "true_peak_dbfs": true_peak,
         "silence_durations": silence_hits,
+        **({"error": scan_error, "exit_code": scan_exit_code} if scan_failed else {}),
+        **extras,
     }
+    # Always persist the latest verdict (including failures) so an older passing record cannot survive.
     record_qa_verification(str(src), "video_qc", result)
     return result
 
@@ -483,6 +596,7 @@ def inspect_image_metrics(image_path: str) -> dict[str, Any]:
     if not src.exists():
         return {"ok": False, "error": "file_not_found", "path": image_path}
 
+    Image, _, _, ImageFilter, _, ImageStat, UnidentifiedImageError = _pil_all()
     try:
         img = Image.open(src).convert("RGB")
     except (UnidentifiedImageError, OSError) as exc:
@@ -561,6 +675,9 @@ def inspect_audio_qc(audio_path: str) -> dict[str, Any]:
     lufs: float | None = None
     true_peak: float | None = None
     silence_hits: list[str] = []
+    scan_failed = False
+    scan_error: str | None = None
+    scan_exit_code: int | None = None
     try:
         a_qc = subprocess.run(
             [
@@ -570,19 +687,36 @@ def inspect_audio_qc(audio_path: str) -> dict[str, Any]:
             ],
             capture_output=True, text=True, timeout=120,
         )
-        lufs, true_peak, silence_hits = _parse_audio_qc_stderr(a_qc.stderr or "", duration, warnings)
+        a_log = a_qc.stderr or ""
+        scan_exit_code = int(getattr(a_qc, "returncode", 1) or 0)
+        if scan_exit_code != 0:
+            scan_failed = True
+            scan_error = "ffmpeg_qc_failed"
+            tail = a_log.strip().splitlines()[-3:]
+            detail = f": {' | '.join(tail)[:400]}" if tail else ""
+            warnings.append(f"FFmpeg audio stream QC scan failed with exit code {scan_exit_code}{detail}")
+        else:
+            lufs, true_peak, silence_hits = _parse_audio_qc_stderr(a_log, duration, warnings)
     except subprocess.TimeoutExpired:
+        scan_failed = True
+        scan_error = "ffmpeg_qc_timeout"
         warnings.append("Audio stream QC scan timed out.")
+    except OSError as exc:
+        scan_failed = True
+        scan_error = "ffmpeg_qc_failed"
+        warnings.append(f"FFmpeg audio stream QC scan could not start: {exc}")
 
     result = {
-        "ok": True,
-        "passed": len(warnings) == 0,
+        "ok": not scan_failed,
+        "passed": (not scan_failed) and len(warnings) == 0,
         "warnings": warnings,
         "duration_sec": duration,
         "integrated_lufs": lufs,
         "true_peak_dbfs": true_peak,
         "silence_durations": silence_hits,
+        **({"error": scan_error, "exit_code": scan_exit_code} if scan_failed else {}),
     }
+    # Always persist the latest verdict (including failures) so an older passing record cannot survive.
     record_qa_verification(str(src), "audio_qc", result)
     return result
 
@@ -652,6 +786,7 @@ def capture_window_and_diff(
                             capture_scope = "window"
                 except Exception:
                     bbox = None
+            Image, _, _, _, ImageGrab, _, _ = _pil_all()
             shot = ImageGrab.grab(bbox=bbox)
             shot.save(str(out), format="PNG")
             captured = out.exists()
@@ -665,6 +800,7 @@ def capture_window_and_diff(
 
     diff_pct: float | None = None
     if previous_png and Path(previous_png).exists():
+        Image, ImageChops, _, _, _, ImageStat, _ = _pil_all()
         a = Image.open(previous_png).convert("RGB")
         b = Image.open(out).convert("RGB")
         if a.size != b.size:

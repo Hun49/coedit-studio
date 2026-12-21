@@ -3,12 +3,27 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import importlib.util
+import json
 import os
 import shutil
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
+
+_DISCOVERY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_DISCOVERY_TTL_SEC = 300.0
+_HW_ENCODER_LOCK = threading.Lock()
+_HW_ENCODER_CACHE: dict[str, str] = {}
+
+
+def invalidate_discovery_cache() -> None:
+    """Clear in-memory creative app discovery cache."""
+    _DISCOVERY_CACHE.clear()
 
 
 def safe_has_module(module_name: str) -> bool:
@@ -68,12 +83,43 @@ def prune_backup_entries(parent_dir: Path, max_keep: int = 20, prefix: str = "")
     return removed
 
 
+def safe_project_slug(slug: str) -> str:
+    """Normalize a project slug to a single safe path component."""
+    clean = "".join(ch if (ch.isalnum() or ch in "-_") else "-" for ch in str(slug or "").strip())
+    return clean.strip("-_") or "untitled"
+
+
 def safe_project_dir(slug: str) -> Path:
-    clean = "".join(ch if (ch.isalnum() or ch in "-_") else "-" for ch in slug.strip())
-    clean = clean.strip("-_") or "untitled"
-    root = get_coedit_root() / "projects" / clean
+    """Return the canonical project directory, creating buckets only under symlink-safe containment."""
+    clean = safe_project_slug(slug)
+    coedit_root = get_coedit_root()
+    real_root = coedit_root.resolve()
+    projects_root = coedit_root / "projects"
+    projects_root.mkdir(parents=True, exist_ok=True)
+    if projects_root.is_symlink():
+        raise ValueError("unsafe_projects_root_symlink")
+    try:
+        real_projects = projects_root.resolve()
+    except OSError as exc:
+        raise ValueError("unsafe_projects_root") from exc
+    if real_projects != real_root / "projects":
+        raise ValueError("projects_root_outside_workspace")
+    root = real_projects / clean
+    if root.is_symlink():
+        raise ValueError("unsafe_project_symlink")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValueError("unsafe_project_dir") from exc
+    if root.resolve() != real_projects / clean:
+        raise ValueError("project_dir_outside_workspace")
     for sub in ("inputs", "working", "preview", "outputs"):
-        (root / sub).mkdir(parents=True, exist_ok=True)
+        bucket = root / sub
+        if bucket.is_symlink():
+            raise ValueError("unsafe_project_bucket_symlink")
+        bucket.mkdir(parents=True, exist_ok=True)
+        if bucket.resolve() != root / sub:
+            raise ValueError("project_bucket_outside_project")
     return root
 
 
@@ -245,7 +291,39 @@ def find_adobe_apps() -> dict[str, dict[str, Any]]:
     return out
 
 
-def discover_all_creative_apps() -> dict[str, Any]:
+def _discovery_cache_key() -> str:
+    parts = (
+        str(get_coedit_root()),
+        sys.executable,
+        os.environ.get("PATH", ""),
+        os.environ.get("COEDIT_TOOLS_DIR", ""),
+        os.environ.get("HOME", ""),
+    )
+    return hashlib.sha256("\0".join(parts).encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
+def discover_all_creative_apps(force_refresh: bool = False) -> dict[str, Any]:
+    cache_key = _discovery_cache_key()
+    now = time.monotonic()
+    if not force_refresh and os.environ.get("COEDIT_DISABLE_DISCOVERY_CACHE") != "1":
+        mem = _DISCOVERY_CACHE.get(cache_key)
+        if mem and (now - mem[0]) < _DISCOVERY_TTL_SEC:
+            return mem[1]
+        cache_file = get_coedit_root() / ".coedit" / ".cache_discovery.json"
+        if cache_file.is_file():
+            try:
+                disk = json.loads(cache_file.read_text(encoding="utf-8"))
+                if (
+                    isinstance(disk, dict)
+                    and disk.get("key") == cache_key
+                    and (time.time() - float(disk.get("saved_at", 0))) < _DISCOVERY_TTL_SEC
+                    and isinstance(disk.get("data"), dict)
+                ):
+                    _DISCOVERY_CACHE[cache_key] = (now, disk["data"])
+                    return disk["data"]
+            except Exception:
+                pass
+
     ffmpeg_bin = find_executable(
         ["ffmpeg", "ffmpeg.exe"],
         [
@@ -276,12 +354,7 @@ def discover_all_creative_apps() -> dict[str, Any]:
         ],
     )
 
-    try:
-        import faster_whisper  # type: ignore  # noqa: F401
-        whisper_ready = True
-    except Exception:
-        whisper_ready = False
-
+    whisper_ready = safe_has_module("faster_whisper")
     google_genai_ready = safe_has_module("google.genai")
     playwright_ready = bool(
         safe_has_module("playwright")
@@ -289,7 +362,7 @@ def discover_all_creative_apps() -> dict[str, Any]:
     )
 
     adobe = find_adobe_apps()
-    return {
+    result = {
         "platform": sys.platform,
         "coedit_root": str(get_coedit_root()),
         "runtimes": {
@@ -321,3 +394,83 @@ def discover_all_creative_apps() -> dict[str, Any]:
             **adobe,
         },
     }
+    _DISCOVERY_CACHE[cache_key] = (now, result)
+    try:
+        cache_dir = get_coedit_root() / ".coedit"
+        if cache_dir.is_dir():
+            tmp_cache = cache_dir / f".cache_discovery.{os.getpid()}.tmp"
+            tmp_cache.write_text(
+                json.dumps({"key": cache_key, "saved_at": time.time(), "data": result}),
+                encoding="utf-8",
+            )
+            tmp_cache.replace(cache_dir / ".cache_discovery.json")
+    except Exception:
+        pass
+    return result
+
+
+def _detect_hw_h264_encoder(ffmpeg_bin: str) -> str:
+    """Probe and cache the fastest working hardware H.264 encoder for `ffmpeg_bin`."""
+    if os.environ.get("COEDIT_DISABLE_HW_ENCODER") == "1" or not ffmpeg_bin:
+        return "libx264"
+    with _HW_ENCODER_LOCK:
+        cached = _HW_ENCODER_CACHE.get(ffmpeg_bin)
+        if cached:
+            return cached
+
+    if is_macos():
+        candidates = ["h264_videotoolbox"]
+    elif is_windows():
+        candidates = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"]
+    else:
+        candidates = ["h264_nvenc", "h264_qsv"]
+
+    chosen = "libx264"
+    try:
+        enc_res = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            capture_output=True, text=True, timeout=6,
+        )
+        listed = enc_res.stdout or ""
+    except Exception:
+        listed = ""
+
+    for enc in candidates:
+        if enc not in listed:
+            continue
+        try:
+            probe_res = subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.05",
+                    "-pix_fmt", "yuv420p", "-c:v", enc, "-f", "null", "-",
+                ],
+                capture_output=True, text=True, timeout=6,
+            )
+            if probe_res.returncode == 0:
+                chosen = enc
+                break
+        except Exception:
+            continue
+
+    with _HW_ENCODER_LOCK:
+        _HW_ENCODER_CACHE[ffmpeg_bin] = chosen
+    return chosen
+
+
+def select_h264_encoder_args(ffmpeg_bin: str, quality: str = "final") -> list[str]:
+    """Return FFmpeg video encoder flags tuned for 'preview' speed or 'final' quality."""
+    q = "preview" if str(quality or "final").strip().lower() == "preview" else "final"
+    enc = _detect_hw_h264_encoder(ffmpeg_bin)
+    if enc == "h264_videotoolbox":
+        return ["-c:v", "h264_videotoolbox", "-q:v", "55" if q == "preview" else "72", "-pix_fmt", "yuv420p"]
+    if enc == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p1" if q == "preview" else "p4", "-cq", "24" if q == "preview" else "19", "-pix_fmt", "yuv420p"]
+    if enc in {"h264_qsv", "h264_amf", "h264_mf"}:
+        return ["-c:v", enc, "-pix_fmt", "yuv420p"]
+    return [
+        "-c:v", "libx264",
+        "-preset", "ultrafast" if q == "preview" else "veryfast",
+        "-crf", "24" if q == "preview" else "18",
+        "-pix_fmt", "yuv420p",
+    ]

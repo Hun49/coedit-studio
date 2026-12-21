@@ -125,6 +125,12 @@ test("CoEdit Desktop Electron UI executes all Settings actions end-to-end with z
 
     const profile = JSON.parse(readFileSync(path.join(tmpRoot, ".coedit", "workspace_profile.json"), "utf8"));
     assert.equal(profile.cliAgent, "opencode");
+    assert.equal(profile.speedProfile, "express");
+    assert.equal(profile.cliSettings?.agy?.model, "gemini-4-hydrogen-medium");
+    assert.equal(profile.cliSettings?.agy?.effort, "medium");
+    assert.equal(profile.cliSettings?.opencode?.provider, "opencode-go");
+    assert.equal(profile.cliSettings?.opencode?.model, "opencode-go/kimi-k3.1-pro");
+    assert.equal(profile.cliSettings?.opencode?.effort, "high");
     assert.deepEqual(profile.disabledServers, []);
 
     const consent = JSON.parse(readFileSync(path.join(tmpRoot, ".coedit", "consent.json"), "utf8"));
@@ -265,5 +271,60 @@ test("Audit #3 Desktop reliability: single-instance lock wiring & syncPackagedSt
     assert.equal(noopRes.upgraded, false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("npm run app (scripts/start_app.mjs) strips ELECTRON_RUN_AS_NODE, isolates dev userData, and recovers closed macOS windows", (t) => {
+  const isWin = process.platform === "win32";
+  const electronBin = path.join(repoRoot, "apps", "coedit-desktop", "node_modules", ".bin", isWin ? "electron.cmd" : "electron");
+  if (!existsSync(electronBin)) {
+    t.skip("Electron binary not installed in apps/coedit-desktop/node_modules");
+    return;
+  }
+  if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    t.skip("Linux headless display unavailable");
+    return;
+  }
+
+  const mainSrc = readFileSync(path.join(repoRoot, "apps", "coedit-desktop", "electron", "main.mjs"), "utf8");
+  assert.match(mainSrc, /coedit-desktop-dev/);
+  assert.match(mainSrc, /!mainWindow && engineInstance && app\.isReady\(\)/);
+  assert.match(mainSrc, /render-process-gone/);
+
+  const tmpRoot = createIsolatedWorkspace();
+  const tmpUserData = mkdtempSync(path.join(os.tmpdir(), "coedit_start_app_ud_"));
+  const tmpHome = mkdtempSync(path.join(os.tmpdir(), "coedit_start_app_home_"));
+  const env = { ...process.env };
+  delete env.GEMINI_API_KEY;
+  env.HOME = tmpHome;
+  env.COEDIT_ROOT = tmpRoot;
+  env.COEDIT_USER_DATA = tmpUserData;
+  env.COEDIT_ELECTRON_SMOKE = "1";
+  // Simulate being invoked from inside VS Code / Electron IDE terminal
+  env.ELECTRON_RUN_AS_NODE = "1";
+
+  try {
+    const res = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "start_app.mjs")], {
+      cwd: repoRoot,
+      env,
+      encoding: "utf8",
+      timeout: 30000,
+      windowsHide: true,
+    });
+    const combined = `${res.stdout || ""}\n${res.stderr || ""}`.trim();
+    assert.equal(res.status, 0, `start_app.mjs smoke launch failed (${res.status}):\n${combined}`);
+    assert.match(combined, /Launching CoEdit Desktop/);
+    const jsonLine = String(res.stdout || "")
+      .split(/\r?\n/)
+      .reverse()
+      .find((l) => l.trim().startsWith("{"));
+    assert.ok(jsonLine, `Missing JSON smoke output:\n${combined}`);
+    const parsed = JSON.parse(jsonLine);
+    assert.equal(parsed.smokeOk, true, JSON.stringify(parsed, null, 2));
+    assert.deepEqual(parsed.consoleErrors, []);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(tmpUserData, { recursive: true, force: true });
+    rmSync(tmpHome, { recursive: true, force: true });
   }
 });

@@ -6,6 +6,7 @@ const WATCHED_PROJECT_BUCKETS = new Set(["inputs", "preview", "outputs"]);
 export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = false } = {}) {
   const watchers = new Map();
   const pendingTimers = new Map();
+  const pollTimers = new Set();
 
   const debounceEmit = (key, fn, delayMs = 85) => {
     if (pendingTimers.has(key)) {
@@ -79,6 +80,10 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
         const clean = String(fname || "");
         if (WATCHED_PROJECT_BUCKETS.has(clean)) {
           attachBucket(slug, projDir, clean);
+        } else {
+          for (const bucket of WATCHED_PROJECT_BUCKETS) {
+            attachBucket(slug, projDir, bucket);
+          }
         }
         handler(ev, clean ? `${slug}/${clean}` : slug);
       });
@@ -111,6 +116,9 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
     });
     rescanProjects();
     initialScanDone = true;
+    const poll = setInterval(rescanProjects, 350);
+    poll.unref?.();
+    pollTimers.add(poll);
   };
 
   const safeWatch = (dir, handler, { isProjectsRoot = false } = {}) => {
@@ -191,6 +199,8 @@ export function startStateWatcher(coeditRoot, onEvent, { forceNonRecursive = fal
     close() {
       for (const timer of pendingTimers.values()) clearTimeout(timer);
       pendingTimers.clear();
+      for (const iv of pollTimers) clearInterval(iv);
+      pollTimers.clear();
       for (const w of watchers.values()) {
         try {
           w.close();

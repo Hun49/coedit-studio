@@ -91,6 +91,9 @@ const state = {
   palette: { open: false, active: 0 },
   consoleLines: [],
   onboardingCompleted: false,
+  cliCatalog: null,
+  cliCatalogLoading: false,
+  enginePopOpen: false,
   themeMedia: window.matchMedia("(prefers-color-scheme: dark)"),
   narrowMedia: window.matchMedia("(max-width: 1279px)"),
 };
@@ -111,6 +114,8 @@ function injectChromeIcons() {
   setIcon("sendBtn", "arrow-up", 16);
   setIcon("consoleIco", "terminal", 13);
   setIcon("thinkingIco", "cpu", 14);
+  setIcon("engineConfigChev", "chevron-down", 12);
+  setIcon("refreshCliModelsBtn", "refresh", 14);
   const searchIcon = $("searchRowBtn")?.querySelector(".search-icon");
   if (searchIcon) searchIcon.innerHTML = icon("search", 15);
   const paletteIcon = $("paletteInput")?.parentElement?.querySelector(".search-icon");
@@ -382,6 +387,11 @@ async function refreshTooling() {
           sel.value = state.tooling.profile.cliAgent;
         }
       }
+      const speedSel = $("speedProfileSelect");
+      if (speedSel) {
+        speedSel.value = state.tooling?.profile?.speedProfile === "express" ? "express" : "guided";
+      }
+      renderEngineConfig();
       const wp = state.tooling?.coeditRoot || state.tooling?.profile?.coeditRoot;
       if (wp) $("workspacePath").textContent = wp;
     } catch (err) {
@@ -406,6 +416,237 @@ function scheduleToolingRefresh(delayMs = 90) {
     rc.toolingTimer = 0;
     refreshTooling();
   }, delayMs);
+}
+
+function activeCliDriver() {
+  return $("cliDriverSelect")?.value || state.tooling?.profile?.cliAgent || "agy";
+}
+
+function getDriverCliSettings(driverId = activeCliDriver()) {
+  const map = state.tooling?.profile?.cliSettings;
+  const cfg = map && typeof map === "object" ? map[String(driverId || "").toLowerCase()] : null;
+  return cfg && typeof cfg === "object" ? cfg : {};
+}
+
+function setEnginePopOpen(open) {
+  state.enginePopOpen = Boolean(open);
+  const pop = $("engineConfigPop");
+  const btn = $("engineConfigBtn");
+  if (pop) pop.classList.toggle("hidden", !state.enginePopOpen);
+  if (btn) btn.setAttribute("aria-expanded", String(state.enginePopOpen));
+  if (state.enginePopOpen) {
+    renderEngineConfig();
+    if (!state.cliCatalog?.drivers?.[activeCliDriver()] && !state.cliCatalogLoading) {
+      refreshCliModels({ driver: activeCliDriver() }).catch(() => {});
+    }
+  }
+}
+
+async function refreshCliModels({ driver = "", force = false } = {}) {
+  if (!state.client) return;
+  state.cliCatalogLoading = true;
+  renderEngineConfig();
+  try {
+    const res = await state.client.getCliModels({ driver, refresh: force });
+    state.cliCatalog = {
+      ...(state.cliCatalog || {}),
+      drivers: {
+        ...(state.cliCatalog?.drivers || {}),
+        ...(res?.drivers || {}),
+      },
+      scannedAtMs: res?.scannedAtMs || Date.now(),
+    };
+  } catch (err) {
+    if (force) showToast("warning", err?.message || "Could not refresh CLI models.");
+  } finally {
+    state.cliCatalogLoading = false;
+    renderEngineConfig();
+  }
+}
+
+async function updateActiveDriverSettings(patch) {
+  if (!state.client) return;
+  const driverId = activeCliDriver();
+  if (!state.tooling) state.tooling = { profile: {} };
+  if (!state.tooling.profile) state.tooling.profile = {};
+  const prevMap = state.tooling.profile.cliSettings || {};
+  const prevCfg = prevMap[driverId] || {};
+  const optimistic = { ...prevCfg, ...patch };
+  state.tooling.profile.cliSettings = { ...prevMap, [driverId]: optimistic };
+  renderEngineConfig();
+  try {
+    const res = await state.client.updateProfile({ cliSettings: { [driverId]: patch } });
+    if (res?.profile) state.tooling.profile = res.profile;
+    renderEngineConfig();
+  } catch (err) {
+    state.tooling.profile.cliSettings = { ...prevMap, [driverId]: prevCfg };
+    renderEngineConfig();
+    showToast("danger", err?.message || "Could not save model/effort setting.");
+  }
+}
+
+function formatEffortLabel(val) {
+  const v = String(val || "").toLowerCase();
+  if (!v || v === "default") return "Default";
+  if (v === "auto") return "Auto";
+  if (v === "xhigh") return "XHigh";
+  return v.charAt(0).toUpperCase() + v.slice(1);
+}
+
+function renderEngineConfig() {
+  const driverId = activeCliDriver();
+  const info = state.cliCatalog?.drivers?.[driverId] || null;
+  const cfg = getDriverCliSettings(driverId);
+
+  const summaryEl = $("engineConfigSummary");
+  const btnEl = $("engineConfigBtn");
+  const modelId = String(cfg.model || "").trim();
+  const effortVal = String(cfg.effort || "").trim().toLowerCase();
+  const shortModel = modelId ? modelId.split("/").pop() : driverId === "agy" ? "Model · auto" : "Default model";
+  const hasEffort = Boolean(effortVal && effortVal !== "default" && effortVal !== "auto");
+  const summaryText = hasEffort ? (modelId ? `${shortModel} · ${effortVal}` : `Effort · ${effortVal}`) : shortModel;
+  if (summaryEl) summaryEl.textContent = summaryText;
+  if (btnEl) {
+    btnEl.title = `${driverId}${modelId ? ` · ${modelId}` : ""}${hasEffort ? ` (effort: ${effortVal})` : ""} — click to pick provider, model & effort`;
+  }
+
+  // Update option availability hint subtly without altering value
+  const driverSel = $("cliDriverSelect");
+  if (driverSel && state.tooling?.cliAgents) {
+    const agentById = new Map(state.tooling.cliAgents.map((a) => [a.id, a]));
+    for (const opt of Array.from(driverSel.options)) {
+      const a = agentById.get(opt.value);
+      opt.textContent = a && !a.installed ? `${opt.value} (missing)` : opt.value;
+    }
+  }
+
+  const titleEl = $("enginePopTitle");
+  const metaEl = $("enginePopMeta");
+  const provField = $("cliProviderField");
+  const provSel = $("cliProviderSelect");
+  const modelSel = $("cliModelSelect");
+  const customInput = $("cliCustomModelInput");
+  const effortField = $("cliEffortField");
+  const effortSel = $("cliEffortSelect");
+  const effortHint = $("cliEffortHint");
+  const refreshBtn = $("refreshCliModelsBtn");
+
+  if (refreshBtn) refreshBtn.disabled = Boolean(state.cliCatalogLoading);
+  if (titleEl) titleEl.textContent = `${driverId.toUpperCase()} MODEL & EFFORT`;
+
+  const providers = Array.isArray(info?.providers) ? info.providers : [];
+  const allModels = Array.isArray(info?.models) ? info.models : [];
+  const showProvider = Boolean(info?.supportsProvider || providers.length > 1 || driverId === "opencode");
+  const inferredProvider = showProvider && modelId.includes("/") ? modelId.split("/")[0] : "";
+  const activeProvider = showProvider ? cfg.provider || inferredProvider || "" : "";
+
+  if (metaEl) {
+    if (state.cliCatalogLoading && !info) {
+      metaEl.textContent = "Scanning installed CLI models…";
+    } else if (info && !info.installed) {
+      metaEl.textContent = `${driverId} binary was not found on this device — you can still enter a model ID below.`;
+    } else if (info?.error && allModels.length === 0) {
+      metaEl.textContent = info.error;
+    } else if (allModels.length > 0) {
+      metaEl.textContent = `${allModels.length} model${allModels.length === 1 ? "" : "s"}${
+        providers.length > 1 ? ` across ${providers.length} providers` : ""
+      }`;
+    } else {
+      metaEl.textContent = "Uses CLI default unless a model is set below.";
+    }
+  }
+
+  if (provField && provSel) {
+    provField.classList.toggle("hidden", !showProvider);
+    if (showProvider) {
+      const provOpts = [
+        `<option value="">All providers (${allModels.length})</option>`,
+        ...providers.map((p) => `<option value="${esc(p.id)}">${esc(p.label)} (${p.count})</option>`),
+      ];
+      if (activeProvider && !providers.some((p) => p.id === activeProvider)) {
+        provOpts.push(`<option value="${esc(activeProvider)}">${esc(activeProvider)}</option>`);
+      }
+      provSel.innerHTML = provOpts.join("");
+      provSel.value = activeProvider;
+    }
+  }
+
+  if (modelSel) {
+    const filtered = activeProvider ? allModels.filter((m) => m.provider === activeProvider) : allModels;
+    let modelHtml = `<option value="">Default (CLI config)</option>`;
+    if (!activeProvider && showProvider && providers.length > 1) {
+      const grouped = new Map();
+      for (const m of filtered) {
+        if (!grouped.has(m.provider)) grouped.set(m.provider, []);
+        grouped.get(m.provider).push(m);
+      }
+      for (const p of providers) {
+        const list = grouped.get(p.id) || [];
+        if (!list.length) continue;
+        modelHtml += `<optgroup label="${esc(p.label)}">${list
+          .map((m) => `<option value="${esc(m.id)}">${esc(m.label || m.modelId || m.id)}</option>`)
+          .join("")}</optgroup>`;
+      }
+    } else {
+      modelHtml += filtered
+        .map((m) => `<option value="${esc(m.id)}">${esc(m.label && m.label !== m.id ? `${m.label} (${m.modelId || m.id})` : m.id)}</option>`)
+        .join("");
+    }
+    if (modelId && !filtered.some((m) => m.id === modelId)) {
+      modelHtml += `<option value="${esc(modelId)}">${esc(modelId)} (custom)</option>`;
+    }
+    modelSel.innerHTML = modelHtml;
+    modelSel.value = modelId;
+  }
+
+  if (customInput && document.activeElement !== customInput) {
+    customInput.value = modelId;
+    customInput.placeholder =
+      driverId === "opencode"
+        ? "e.g. opencode-go/kimi-k3.1-pro"
+        : driverId === "agy"
+        ? "e.g. gemini-4-hydrogen-high"
+        : "Custom model ID";
+  }
+
+  if (effortField && effortSel) {
+    const modelMeta = allModels.find((m) => m.id === modelId);
+    const supportsEffort = info ? info.supportsEffort !== false : driverId !== "gemini";
+    const effortMode = info?.effortMode || (driverId === "opencode" ? "variant" : "");
+    const variantNeedsModel = effortMode === "variant" && !modelId;
+
+    if (!supportsEffort) {
+      effortSel.disabled = true;
+      effortSel.innerHTML = `<option value="">Not supported by CLI</option>`;
+      if (effortHint) effortHint.textContent = `${driverId} does not expose a separate reasoning effort flag.`;
+    } else if (variantNeedsModel) {
+      effortSel.disabled = true;
+      effortSel.innerHTML = `<option value="">Pick a model first</option>`;
+      if (effortHint) effortHint.textContent = "OpenCode passes effort via provider/model#variant when a model is selected.";
+    } else {
+      effortSel.disabled = false;
+      const list =
+        modelMeta?.efforts?.length
+          ? modelMeta.efforts
+          : info?.efforts?.length
+          ? info.efforts
+          : driverId === "agy"
+          ? ["auto", "none", "low", "medium", "high", "xhigh", "max"]
+          : ["default", "low", "medium", "high", "xhigh", "max"];
+      const normalizedCur = effortVal || (list[0] || "");
+      const opts = list.includes(normalizedCur) ? list : [normalizedCur, ...list];
+      effortSel.innerHTML = opts.map((e) => `<option value="${esc(e)}">${esc(formatEffortLabel(e))}</option>`).join("");
+      effortSel.value = opts.includes(normalizedCur) ? normalizedCur : list[0] || "";
+      if (effortHint) {
+        effortHint.textContent =
+          info?.effortMode === "variant" && modelId
+            ? `Passed as -m ${modelId}${hasEffort ? `#${effortVal}` : ""}`
+            : driverId === "agy"
+            ? "Passed as --effort when non-auto."
+            : "";
+      }
+    }
+  }
 }
 
 async function refreshActiveDetail({ preserveStreaming = true } = {}) {
@@ -478,6 +719,10 @@ async function selectProject(slug) {
   renderPendingAttachments();
   renderSidebarProjects();
   renderRailProjects();
+  const activeDriver = $("cliDriverSelect")?.value || "";
+  if (activeDriver === "agy") {
+    state.client.prewarmProject(slug, "agy").catch(() => {});
+  }
   try {
     const detail = await state.client.getProject(slug);
     if (state.activeSlug !== slug) return;
@@ -2070,12 +2315,14 @@ async function sendCurrentPrompt() {
 
   try {
     let slug = state.activeSlug;
+    let newlyCreatedProject = null;
     if (!slug) {
       const created = await state.client.createProject({
         prompt: rawText || entries[0]?.name || "new-project",
       });
       slug = created.project.slug;
-      await refreshProjects();
+      newlyCreatedProject = created.project;
+      refreshProjects().catch(() => {});
     }
 
     let attachmentMeta = [];
@@ -2105,9 +2352,11 @@ async function sendCurrentPrompt() {
     autoGrowInput();
 
     if (state.activeSlug !== slug) {
-      await selectProject(slug);
-    } else {
-      await refreshActiveDetail({ preserveStreaming: !isSteering });
+      state.activeSlug = slug;
+      if (newlyCreatedProject) state.activeProject = newlyCreatedProject;
+      state.errorNotice = "";
+      renderSidebarProjects();
+      renderRailProjects();
     }
     state.busy = true;
     if (!wasBusy || isSteering) {
@@ -2123,10 +2372,13 @@ async function sendCurrentPrompt() {
     renderActiveStage();
 
     const driver = $("cliDriverSelect").value;
-    state.client
+    const driverCfg = getDriverCliSettings(driver);
+    const chatPromise = state.client
       .sendChat(slug, {
         prompt: rawText || "Use the attached files.",
         driver,
+        model: driverCfg.model || "",
+        effort: driverCfg.effort || "",
         attachments: attachmentMeta,
         mode: midMode,
       })
@@ -2146,6 +2398,8 @@ async function sendCurrentPrompt() {
         renderActiveStage();
         showToast("danger", state.errorNotice);
       });
+    refreshActiveDetail({ preserveStreaming: true }).catch(() => {});
+    void chatPromise;
   } catch (err) {
     state.busy = false;
     updateBusyUI();
@@ -2497,12 +2751,108 @@ function wireEvents() {
   $("cliDriverSelect")?.addEventListener("change", async (ev) => {
     if (!state.client) return;
     const cliAgent = ev.target.value;
+    renderEngineConfig();
     try {
       await state.client.updateProfile({ cliAgent });
       if (state.tooling?.profile) state.tooling.profile.cliAgent = cliAgent;
+      if (!state.cliCatalog?.drivers?.[cliAgent]) {
+        refreshCliModels({ driver: cliAgent }).catch(() => {});
+      }
       showToast("info", `Default CLI engine switched to ${cliAgent}.`);
     } catch (err) {
       showToast("danger", err?.message || "Could not save CLI selection.");
+    }
+  });
+  $("engineConfigBtn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setEnginePopOpen(!state.enginePopOpen);
+  });
+  $("refreshCliModelsBtn")?.addEventListener("click", () => {
+    refreshCliModels({ driver: activeCliDriver(), force: true });
+  });
+  $("cliProviderSelect")?.addEventListener("change", async (ev) => {
+    const driverId = activeCliDriver();
+    const provider = ev.target.value;
+    const info = state.cliCatalog?.drivers?.[driverId];
+    const curCfg = getDriverCliSettings(driverId);
+    const allModels = Array.isArray(info?.models) ? info.models : [];
+    let nextModel = curCfg.model || "";
+    let nextEffort = curCfg.effort || "";
+    if (provider) {
+      const providerModels = allModels.filter((m) => m.provider === provider);
+      if (!nextModel.startsWith(`${provider}/`) && providerModels.length > 0) {
+        const preferred = providerModels.find((m) => !m.id.endsWith("-free")) || providerModels[0];
+        nextModel = preferred.id;
+        if (nextEffort && Array.isArray(preferred.efforts) && !preferred.efforts.includes(nextEffort)) {
+          nextEffort = "";
+        }
+      }
+    }
+    await updateActiveDriverSettings({ provider, model: nextModel, effort: nextEffort });
+  });
+  $("cliModelSelect")?.addEventListener("change", async (ev) => {
+    const driverId = activeCliDriver();
+    const info = state.cliCatalog?.drivers?.[driverId];
+    const usesProviderPrefix = Boolean(info?.supportsProvider || driverId === "opencode");
+    const model = ev.target.value;
+    if (!model) {
+      const resetPatch = usesProviderPrefix
+        ? { provider: "", model: "", effort: "" }
+        : { model: "" };
+      await updateActiveDriverSettings(resetPatch);
+      return;
+    }
+    const provider = usesProviderPrefix && model.includes("/") ? model.split("/")[0] : getDriverCliSettings(driverId).provider || "";
+    const modelMeta = (info?.models || []).find((m) => m.id === model);
+    const curEffort = getDriverCliSettings(driverId).effort || "";
+    const validEffort =
+      !curEffort || !Array.isArray(modelMeta?.efforts) || modelMeta.efforts.includes(curEffort) ? curEffort : "";
+    await updateActiveDriverSettings({ provider, model, effort: validEffort });
+  });
+  const applyCustomModel = async () => {
+    const driverId = activeCliDriver();
+    const info = state.cliCatalog?.drivers?.[driverId];
+    const usesProviderPrefix = Boolean(info?.supportsProvider || driverId === "opencode");
+    const raw = String($("cliCustomModelInput")?.value || "").trim();
+    if (!raw) {
+      await updateActiveDriverSettings(usesProviderPrefix ? { provider: "", model: "", effort: "" } : { model: "" });
+      return;
+    }
+    const provider = usesProviderPrefix && raw.includes("/") ? raw.split("/")[0] : getDriverCliSettings(driverId).provider || "";
+    await updateActiveDriverSettings({ provider, model: raw });
+  };
+  $("applyCustomModelBtn")?.addEventListener("click", applyCustomModel);
+  $("cliCustomModelInput")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      applyCustomModel();
+    }
+  });
+  $("cliEffortSelect")?.addEventListener("change", async (ev) => {
+    const raw = String(ev.target.value || "").trim().toLowerCase();
+    const effort = raw === "default" || raw === "auto" ? "" : raw;
+    await updateActiveDriverSettings({ effort });
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!state.enginePopOpen) return;
+    if (!$("engineConfigWrap")?.contains(ev.target)) {
+      setEnginePopOpen(false);
+    }
+  });
+  $("speedProfileSelect")?.addEventListener("change", async (ev) => {
+    if (!state.client) return;
+    const speedProfile = ev.target.value === "express" ? "express" : "guided";
+    try {
+      await state.client.updateProfile({ speedProfile });
+      if (state.tooling?.profile) state.tooling.profile.speedProfile = speedProfile;
+      showToast(
+        "info",
+        speedProfile === "express"
+          ? "Express mode enabled — fast 540p draft previews and parallel Turn-1 workers."
+          : "Guided mode enabled — step-by-step questions and brief confirmation first."
+      );
+    } catch (err) {
+      showToast("danger", err?.message || "Could not save speed mode.");
     }
   });
 
@@ -3092,6 +3442,7 @@ function wireEvents() {
       return;
     }
     if (ev.key === "Escape") {
+      if (state.enginePopOpen) return setEnginePopOpen(false);
       if (state.palette.open) return togglePalette(false);
       if ($("settingsDialog")?.open) return closeSettings();
       if ($("guideDialog").open) return $("guideDialog").close();
@@ -3204,6 +3555,9 @@ function registerRealtimeHandlers() {
       state.streamingText = "";
       state.streamingTools = [];
       resetLiveStreamCaches();
+      if (d.status === "ERROR") {
+        state.errorNotice = d.error || d.response || "The agent returned an error.";
+      }
       updateBusyUI();
       await refreshActiveDetail({ preserveStreaming: false });
       renderLiveBlock();
@@ -3365,6 +3719,7 @@ async function boot() {
           await state.client.completeSetup(payload);
           await refreshTooling();
           if (payload.cliAgent) $("cliDriverSelect").value = payload.cliAgent;
+          renderEngineConfig();
           if (payload.tourCompleted) showToast("good", "Studio ready — you're all set.");
         } catch (err) {
           showToast("danger", err?.message || "Could not save setup.");
@@ -3375,7 +3730,9 @@ async function boot() {
   });
 
   await Promise.all([refreshProjects(), refreshTooling(), refreshHealthVersion()]);
+  renderEngineConfig();
   renderActiveStage();
+  refreshCliModels().catch(() => {});
 
   if (!state.tooling?.profile?.onboardingCompleted) {
     state.onboarding.open();

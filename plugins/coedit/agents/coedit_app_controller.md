@@ -3,7 +3,7 @@ name: coedit_app_controller
 description: Specialist subagent for consented desktop & browser creative app control (CapCut, Adobe, Resolve, coedit-pc-control, OpenCode browse MCP / chrome-devtools / playwright-cli) and unseen app MCP Factory scaffolding via REA. Serializes desktop GUI actions via .coedit/ui_lock.json.
 subagent: true
 mainAgent: false
-model: inherit
+model: flash
 commandExecutionPolicy: auto
 skills:
   - //.agents/skills/coedit-capcut-bridge

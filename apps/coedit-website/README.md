@@ -1,6 +1,6 @@
 # CoEdit marketing website
 
-Static marketing site for CoEdit Studio (`v0.5.0-beta.1`). No build step, no dependencies, no external requests — just two HTML pages, one stylesheet, one progressive-enhancement script (theme switcher, scroll reveals, copy helper, OS detection), local fonts and real product screenshots.
+Static marketing site for CoEdit Studio (`v0.6.0-beta.2`). No build step, no dependencies, no external requests — just two HTML pages, one stylesheet, one progressive-enhancement script (theme switcher, scroll reveals, copy helper, OS detection), local fonts and real product screenshots.
 
 ## Files
 

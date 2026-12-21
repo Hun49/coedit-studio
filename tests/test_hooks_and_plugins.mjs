@@ -972,3 +972,70 @@ test("qa_stop_hook catches symlinked output files and allows verified symlink ta
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("Phase 1 speed: single-process plugin run_hook wrapper and disabled MCP stub avoid extra spawns", () => {
+  const pluginDir = path.join(repoRoot, "plugins", "coedit");
+  const claudeDeny = spawnSync(
+    process.execPath,
+    [path.join(pluginDir, "bin", "run_hook.mjs"), "safety_guard.mjs", "--cli", "claude"],
+    {
+      cwd: pluginDir,
+      env: process.env,
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: repoRoot,
+        tool_name: "Bash",
+        tool_input: { command: "codesign --remove-signature /Applications/CapCut.app" },
+      }),
+      encoding: "utf8",
+      windowsHide: true,
+    }
+  );
+  assert.equal(claudeDeny.status, 0, claudeDeny.stderr);
+  const hookOut = JSON.parse(claudeDeny.stdout);
+  assert.equal(hookOut.hookSpecificOutput?.permissionDecision, "deny");
+
+  const mcpStubInput = [
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }),
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_windows", arguments: {} } }),
+  ].join("\n") + "\n";
+
+  const stubRes = spawnSync(
+    process.execPath,
+    [path.join(pluginDir, "bin", "run_mcp.mjs"), "coedit_pc_control"],
+    {
+      cwd: pluginDir,
+      env: { ...process.env, COEDIT_DISABLED_SERVERS: "pc" },
+      input: mcpStubInput,
+      encoding: "utf8",
+      windowsHide: true,
+    }
+  );
+  assert.equal(stubRes.status, 0, stubRes.stderr);
+  const responses = stubRes.stdout.trim().split(/\r?\n/).map((ln) => JSON.parse(ln));
+  assert.equal(responses.length, 3);
+  assert.equal(responses[0].result?.serverInfo?.name, "coedit-pc-disabled");
+  assert.deepEqual(responses[1].result?.tools, []);
+  assert.equal(responses[2].result?.isError, true);
+
+  // stage_and_render_preview follows Blender prefer_live consent rules identically
+  const blDeny = runHook("scripts/hooks/safety_guard.mjs", {
+    hookEventName: "PreToolUse",
+    cwd: repoRoot,
+    toolCall: {
+      name: "mcp_coedit_blender_stage_and_render_preview",
+      args: { output_png: "/tmp/out.png", prefer_live: true },
+    },
+  });
+  assert.equal(blDeny.decision, "ask");
+  const blHeadlessAllow = runHook("scripts/hooks/safety_guard.mjs", {
+    hookEventName: "PreToolUse",
+    cwd: repoRoot,
+    toolCall: {
+      name: "mcp_coedit_blender_stage_and_render_preview",
+      args: { output_png: "/tmp/out.png", prefer_live: false },
+    },
+  });
+  assert.equal(blHeadlessAllow.decision, "allow");
+});

@@ -3,9 +3,9 @@
 // Paste your final release links here before publishing. Leave a value empty
 // to show the "links are being finalized" note instead of navigating.
 const DOWNLOADS = {
-  mac: "https://github.com/Hun49/coedit-studio/releases/download/v0.5.0-beta.1/CoEdit-0.5.0-beta.1-mac-arm64.dmg",
-  win: "https://github.com/Hun49/coedit-studio/releases/download/v0.5.0-beta.1/CoEdit-0.5.0-beta.1-win-x64-setup.exe",
-  linux: "https://github.com/Hun49/coedit-studio/releases/download/v0.5.0-beta.1/CoEdit-0.5.0-beta.1-linux-x86_64.AppImage",
+  mac: "https://github.com/Hun49/coedit-studio/releases/download/v0.6.0-beta.2/CoEdit-0.6.0-beta.2-mac-arm64.dmg",
+  win: "https://github.com/Hun49/coedit-studio/releases/download/v0.6.0-beta.2/CoEdit-0.6.0-beta.2-win-x64-setup.exe",
+  linux: "https://github.com/Hun49/coedit-studio/releases/download/v0.6.0-beta.2/CoEdit-0.6.0-beta.2-linux-x86_64.AppImage",
 };
 
 const OS_INFO = {
@@ -69,7 +69,7 @@ function wireDownloads() {
       event.preventDefault();
       const label = OS_INFO[key]?.label || key;
       if (downloadNote) {
-        downloadNote.textContent = `${label} v0.5.0-beta.1 installer link is being prepared — run from source below or paste your release URL into DOWNLOADS.${key}.`;
+        downloadNote.textContent = `${label} v0.6.0-beta.2 installer link is being prepared — run from source below or paste your release URL into DOWNLOADS.${key}.`;
       }
     }
   });

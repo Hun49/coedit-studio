@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import time
@@ -12,6 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from .platform_paths import find_executable, get_coedit_root, prune_backup_entries
+
+_BROWSER_CAPS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_BROWSER_CAPS_TTL_SEC = 300.0
 
 
 def sanitize_server_slug(name: str) -> str:
@@ -163,10 +167,32 @@ def _file_contains_keyword(path: Path, keyword: str) -> bool:
         return False
 
 
-def detect_browser_capabilities() -> dict[str, Any]:
+def detect_browser_capabilities(force_refresh: bool = False) -> dict[str, Any]:
     """Detect active browser MCP/plugin/CLI integrations per host agent (OpenCode browse, Antigravity chrome-devtools, Playwright)."""
     root = get_coedit_root()
     home = Path.home()
+    cache_key = hashlib.sha256(
+        "\0".join([str(root), str(home), os.environ.get("PATH", ""), os.environ.get("COEDIT_TOOLS_DIR", "")]).encode("utf-8", errors="ignore")
+    ).hexdigest()[:24]
+    now = time.monotonic()
+    if not force_refresh and os.environ.get("COEDIT_DISABLE_DISCOVERY_CACHE") != "1":
+        mem = _BROWSER_CAPS_CACHE.get(cache_key)
+        if mem and (now - mem[0]) < _BROWSER_CAPS_TTL_SEC:
+            return mem[1]
+        cache_file = root / ".coedit" / ".cache_browser.json"
+        if cache_file.is_file():
+            try:
+                disk = json.loads(cache_file.read_text(encoding="utf-8"))
+                if (
+                    isinstance(disk, dict)
+                    and disk.get("key") == cache_key
+                    and (time.time() - float(disk.get("saved_at", 0))) < _BROWSER_CAPS_TTL_SEC
+                    and isinstance(disk.get("data"), dict)
+                ):
+                    _BROWSER_CAPS_CACHE[cache_key] = (now, disk["data"])
+                    return disk["data"]
+            except Exception:
+                pass
 
     browse_bin = find_executable(["browse", "browse.exe"])
     playwright_bin = find_executable(["playwright", "playwright.cmd", "playwright-cli"])
@@ -194,7 +220,7 @@ def detect_browser_capabilities() -> dict[str, Any]:
     ])
     playwright_py_installed = importlib.util.find_spec("playwright") is not None
 
-    return {
+    result = {
         "opencode_browse": {
             "ready": bool(opencode_browse_configured or browse_bin),
             "configured": opencode_browse_configured,
@@ -222,3 +248,16 @@ def detect_browser_capabilities() -> dict[str, Any]:
             "cursor": "antigravity_chrome_devtools" if chrome_devtools_mcp_configured else "playwright",
         },
     }
+    _BROWSER_CAPS_CACHE[cache_key] = (now, result)
+    try:
+        cache_dir = root / ".coedit"
+        if cache_dir.is_dir():
+            tmp_cache = cache_dir / f".cache_browser.{os.getpid()}.tmp"
+            tmp_cache.write_text(
+                json.dumps({"key": cache_key, "saved_at": time.time(), "data": result}),
+                encoding="utf-8",
+            )
+            tmp_cache.replace(cache_dir / ".cache_browser.json")
+    except Exception:
+        pass
+    return result

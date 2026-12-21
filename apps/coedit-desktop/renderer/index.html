@@ -120,16 +120,72 @@
               <span class="hide-narrow">Thinking</span>
               <kbd class="kbd" data-kbd="o">⌘O</kbd>
             </button>
-            <label class="driver-select-wrap" title="AI agent engine driving this session">
-              <span class="sr-only">Active CLI agent</span>
-              <select id="cliDriverSelect" class="driver-select" aria-label="Active CLI Agent">
-                <option value="agy">agy</option>
-                <option value="opencode">opencode</option>
-                <option value="claude">claude</option>
-                <option value="codex">codex</option>
-                <option value="gemini">gemini</option>
+            <label class="driver-select-wrap" title="Speed mode: Guided asks clarifying questions first; Express jumps straight to fast 540p draft previews">
+              <span class="sr-only">Speed mode</span>
+              <select id="speedProfileSelect" class="driver-select" aria-label="Speed mode">
+                <option value="guided">Guided</option>
+                <option value="express">Express</option>
               </select>
             </label>
+            <div class="engine-config-wrap" id="engineConfigWrap">
+              <label class="driver-select-wrap" title="AI agent engine driving this session">
+                <span class="sr-only">Active CLI agent</span>
+                <select id="cliDriverSelect" class="driver-select" aria-label="Active CLI Agent">
+                  <option value="agy">agy</option>
+                  <option value="opencode">opencode</option>
+                  <option value="claude">claude</option>
+                  <option value="codex">codex</option>
+                  <option value="gemini">gemini</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                id="engineConfigBtn"
+                class="driver-pill-btn"
+                aria-haspopup="true"
+                aria-expanded="false"
+                title="Choose provider, model & reasoning effort"
+              >
+                <span id="engineConfigSummary" class="driver-pill-text">Model · auto</span>
+                <span id="engineConfigChev" class="driver-pill-chev" aria-hidden="true"></span>
+              </button>
+              <div id="engineConfigPop" class="engine-pop glass hidden" role="dialog" aria-label="Engine provider, model and effort">
+                <div class="engine-pop-head">
+                  <div>
+                    <div class="eyebrow" id="enginePopTitle">ENGINE MODEL</div>
+                    <div class="engine-pop-sub" id="enginePopMeta">Loading available models…</div>
+                  </div>
+                  <button type="button" id="refreshCliModelsBtn" class="icon-btn" title="Refresh model list" aria-label="Refresh model list"></button>
+                </div>
+                <div class="engine-field hidden" id="cliProviderField">
+                  <label class="engine-field-label" for="cliProviderSelect">Provider</label>
+                  <select id="cliProviderSelect" class="engine-select" aria-label="CLI Provider"></select>
+                </div>
+                <div class="engine-field">
+                  <label class="engine-field-label" for="cliModelSelect">Model</label>
+                  <select id="cliModelSelect" class="engine-select" aria-label="CLI Model"></select>
+                </div>
+                <div class="engine-field">
+                  <label class="engine-field-label" for="cliCustomModelInput">Or custom model ID</label>
+                  <div class="console-input-row">
+                    <input
+                      id="cliCustomModelInput"
+                      type="text"
+                      placeholder="e.g. opencode-go/kimi-k3.1-pro"
+                      aria-label="Custom model ID"
+                      spellcheck="false"
+                      autocomplete="off"
+                    />
+                    <button type="button" id="applyCustomModelBtn" class="btn btn-secondary btn-sm">Use</button>
+                  </div>
+                </div>
+                <div class="engine-field" id="cliEffortField">
+                  <label class="engine-field-label" for="cliEffortSelect">Reasoning effort</label>
+                  <select id="cliEffortSelect" class="engine-select" aria-label="Reasoning effort"></select>
+                  <div class="settings-hint" id="cliEffortHint"></div>
+                </div>
+              </div>
+            </div>
             <button id="toggleRightBtn" class="icon-btn" aria-label="Hide Studio panel" title="Hide Studio panel (⌘\\)"></button>
           </div>
         </header>

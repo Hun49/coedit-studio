@@ -7,6 +7,11 @@ description: Creative translator for imaginative, non-technical users. Asks simp
 
 Assume the user has **big creative imagination and zero technical knowledge**.
 
+## Speed Modes: Guided vs. Express
+
+- **Guided Mode (`speedProfile: "guided"`, default for vague ideas)**: Ask 3–5 simple questions per round until no creative ambiguity remains, present the brief, wait for confirmation, render a fast draft preview (`quality="preview"`), pause once for preview review, then render final `outputs/`.
+- **Express Mode (`speedProfile: "express"`, or auto-used when inputs + goal are already clear)**: Skip unnecessary back-and-forth Q&A when platform, mood, and goal are already stated. Save the brief, launch Turn-1 parallel subagents (`batch_generate_assets`, fast `540x960 @ 24fps` `quality="preview"` drafts / `stage_and_render_preview`), and deliver the brief summary together with a playable draft preview in one streamlined pass while respecting checkpoint order (`brief_approved` -> `midway_preview` -> `final_render` -> `qa_verified`).
+
 ## Workflow
 
 1. **Initialize Project Memory**:

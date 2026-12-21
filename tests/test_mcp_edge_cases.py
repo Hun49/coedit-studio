@@ -627,3 +627,434 @@ def test_audit7_vision_media_pc_control_edge_cases(
     assert linux_click["ok"] is False and linux_click["error"] == "unsupported_platform"
     linux_hotkey = pc_srv.send_hotkey("Notepad", ["ctrl", "s"])
     assert linux_hotkey["ok"] is False and linux_hotkey["error"] == "unsupported_platform"
+
+
+def test_phase1_speed_caching_lazy_requirements_genai_batch_and_whisper_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import sys
+    import time
+    from PIL import Image
+    from coedit_bootstrap import server as boot_srv
+    from coedit_genai import server as genai_srv
+    from coedit_media import server as media_srv
+    from common import platform_paths
+
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+    monkeypatch.delenv("COEDIT_DISABLE_DISCOVERY_CACHE", raising=False)
+    (tmp_path / ".coedit").mkdir(parents=True, exist_ok=True)
+    platform_paths.invalidate_discovery_cache()
+
+    # 1. Discovery caching + lazy check_task_requirements (no unnecessary rea doctor / browser scans)
+    inv_calls = {"count": 0}
+    real_find_exec = platform_paths.find_executable
+
+    def counted_find_exec(names, extra_globs=None):
+        if names and names[0] == "ffmpeg":
+            inv_calls["count"] += 1
+        return real_find_exec(names, extra_globs)
+
+    monkeypatch.setattr(platform_paths, "find_executable", counted_find_exec)
+    d1 = platform_paths.discover_all_creative_apps()
+    d2 = platform_paths.discover_all_creative_apps()
+    assert d1["coedit_root"] == d2["coedit_root"]
+    assert inv_calls["count"] == 1
+    platform_paths.discover_all_creative_apps(force_refresh=True)
+    assert inv_calls["count"] == 2
+
+    rea_calls = {"n": 0}
+    browser_calls = {"n": 0}
+    monkeypatch.setattr(boot_srv, "_check_rea_status", lambda *_a, **_k: (rea_calls.__setitem__("n", rea_calls["n"] + 1) or {"installed": False, "ready": False}))
+    monkeypatch.setattr(boot_srv, "detect_browser_capabilities", lambda **_k: (browser_calls.__setitem__("n", browser_calls["n"] + 1) or {"opencode_browse": {"ready": False}, "antigravity_chrome_devtools": {"ready": False}, "playwright": {"ready": False}}))
+
+    req = boot_srv.check_task_requirements(["shortform_9x16", "captions"])
+    assert rea_calls["n"] == 0
+    assert browser_calls["n"] == 0
+    assert len(req["ready"]) + len(req["missing"]) == 2
+    boot_srv.check_task_requirements(["browser_control"])
+    assert browser_calls["n"] == 1
+    assert rea_calls["n"] == 0
+
+    # 2. GenAI concurrent start_video_jobs + wait_for_video_jobs + batch_generate_assets
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (30, 60, 120)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    class _FakeInline:
+        def __init__(self, data: bytes, mime_type: str):
+            self.data = data
+            self.mime_type = mime_type
+
+    class _FakePart:
+        def __init__(self, inline):
+            self.inline_data = inline
+
+    class _FakeCand:
+        def __init__(self, parts):
+            self.content = type("Content", (), {"parts": parts})()
+
+    class _FakeSavedVideo:
+        def __init__(self, payload: bytes):
+            self.payload = payload
+
+        def save(self, dst: str) -> None:
+            Path(dst).write_bytes(self.payload)
+
+    class _FakeOp:
+        def __init__(self, name: str, polls_needed: int):
+            self.name = name
+            self.polls = 0
+            self.polls_needed = polls_needed
+            self.done = polls_needed <= 0
+            self.error = None
+            self.response = type("VidResp", (), {"generated_videos": [type("GV", (), {"video": _FakeSavedVideo(b"ftypmp4-batch")})()]})()
+
+    class _FakeOperations:
+        def get(self, op: _FakeOp) -> _FakeOp:
+            op.polls += 1
+            if op.polls >= op.polls_needed:
+                op.done = True
+            return op
+
+    class _FakeModels:
+        def generate_content(self, model: str, contents, config=None):
+            if "tts" in model:
+                return type("Resp", (), {"candidates": [_FakeCand([_FakePart(_FakeInline(b"\x01\x02" * 240, "audio/pcm"))])]})()
+            return type("Resp", (), {"candidates": [_FakeCand([_FakePart(_FakeInline(png_bytes, "image/png"))])]})()
+
+        def generate_videos(self, model: str, prompt: str, config=None, image=None):
+            return _FakeOp(prompt[:8], polls_needed=1)
+
+    class _FakeFiles:
+        def download(self, file=None):
+            return None
+
+    fake_client = type("FakeGenaiClient", (), {"models": _FakeModels(), "operations": _FakeOperations(), "files": _FakeFiles()})()
+    monkeypatch.setattr(genai_srv, "_gemini_client", lambda: (fake_client, None))
+    monkeypatch.setattr(genai_srv, "_POLL_BACKOFF_SEC", (0.01, 0.01))
+
+    t0 = time.monotonic()
+    started = genai_srv.start_video_jobs([
+        {"prompt": "shot 1", "output_path": str(tmp_path / "v1.mp4")},
+        {"prompt": "shot 2", "output_path": str(tmp_path / "v2.mp4")},
+    ])
+    assert started["ok"] is True and len(started["job_ids"]) == 2
+    waited = genai_srv.wait_for_video_jobs(started["job_ids"], max_wait_sec=10)
+    assert waited["ok"] is True and waited["completed"] == 2
+    assert (tmp_path / "v1.mp4").read_bytes() == b"ftypmp4-batch"
+    assert (tmp_path / "v2.mp4").read_bytes() == b"ftypmp4-batch"
+
+    batch = genai_srv.batch_generate_assets([
+        {"kind": "image", "prompt": "poster 1", "output_path": str(tmp_path / "b1.png"), "aspect_ratio": "1:1"},
+        {"kind": "speech", "text": "hello world", "output_path": str(tmp_path / "b1.wav")},
+        {"kind": "video", "prompt": "motion clip", "output_path": str(tmp_path / "b1.mp4")},
+    ])
+    assert batch["ok"] is True and batch["succeeded"] == 3 and (time.monotonic() - t0) < 5.0
+    assert Path(batch["results"][0]["output_path"]).is_file()
+    assert Path(batch["results"][1]["output_path"]).is_file()
+    assert Path(batch["results"][2]["output_path"]).is_file()
+
+    # 3. WhisperModel in-memory caching inside coedit_media
+    init_calls = {"n": 0}
+    dummy_wav = tmp_path / "voice.wav"
+    dummy_wav.write_bytes(b"RIFF")
+
+    class _FakeWhisperModel:
+        def __init__(self, *_a, **_k):
+            init_calls["n"] += 1
+
+        def transcribe(self, _path: str, word_timestamps: bool = True):
+            seg = type("Seg", (), {
+                "start": 0.0,
+                "end": 1.0,
+                "text": "Hello",
+                "words": [type("W", (), {"start": 0.0, "end": 0.5, "word": "Hello"})()],
+            })()
+            return [seg], type("Info", (), {"language": "en"})()
+
+    fake_fw = type("FakeFastWhisper", (), {"WhisperModel": _FakeWhisperModel})()
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    t1 = media_srv.transcribe_captions(str(dummy_wav), str(tmp_path / "cap1"), model_size="base")
+    t2 = media_srv.transcribe_captions(str(dummy_wav), str(tmp_path / "cap2"), model_size="base")
+    assert t1["ok"] is True and t2["ok"] is True
+    assert init_calls["n"] == 1
+
+
+def test_phase2_hw_encoder_parallel_media_warm_playwright_and_fused_blender(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ast
+    import io
+    import shutil
+    import subprocess
+    import sys
+    import wave
+    from PIL import Image
+    from coedit_blender import server as blender_srv
+    from coedit_genai import server as genai_srv
+    from coedit_media import server as media_srv
+    from common import platform_paths
+
+    # 1. Hardware encoder selection & quality profiles
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        monkeypatch.setenv("COEDIT_DISABLE_HW_ENCODER", "1")
+        cpu_prev = platform_paths.select_h264_encoder_args(ffmpeg_bin, quality="preview")
+        cpu_fin = platform_paths.select_h264_encoder_args(ffmpeg_bin, quality="final")
+        assert "libx264" in cpu_prev and "ultrafast" in cpu_prev
+        assert "libx264" in cpu_fin and "veryfast" in cpu_fin
+
+        monkeypatch.delenv("COEDIT_DISABLE_HW_ENCODER", raising=False)
+        platform_paths._HW_ENCODER_CACHE.clear()
+        auto_prev = platform_paths.select_h264_encoder_args(ffmpeg_bin, quality="preview")
+        assert "-c:v" in auto_prev and "-pix_fmt" in auto_prev
+
+    # 2. Single-pass beat analysis & parallel multi-clip preview reframe
+    if ffmpeg_bin:
+        wav_path = tmp_path / "beat_sil.wav"
+        sr = 16000
+        pcm = bytearray()
+        for idx in range(sr * 3):
+            t = idx / sr
+            amp = 22000 if (t < 1.2 and (t % 0.4) < 0.08) else (0 if 1.2 <= t <= 2.1 else 20000)
+            val = int(amp * 0.5) if idx % 2 == 0 else -int(amp * 0.5)
+            pcm.extend(val.to_bytes(2, "little", signed=True))
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(bytes(pcm))
+
+        beat_res = media_srv.analyze_audio_beats(str(wav_path))
+        assert beat_res["ok"] is True and beat_res["duration_sec"] >= 2.8
+        assert len(beat_res["silences"]) >= 1
+
+        c1 = tmp_path / "p1.png"
+        c2 = tmp_path / "p2.png"
+        Image.new("RGB", (640, 360), (200, 40, 60)).save(c1)
+        Image.new("RGB", (640, 360), (40, 140, 220)).save(c2)
+        preview_mp4 = tmp_path / "preview_parallel.mp4"
+        reframed = media_srv.trim_concat_and_reframe(
+            [
+                {"path": str(c1), "duration_sec": 0.6},
+                {"path": str(c2), "duration_sec": 0.6},
+            ],
+            str(preview_mp4),
+            width=540,
+            height=960,
+            fps=24,
+            quality="preview",
+            max_workers=2,
+        )
+        assert reframed["ok"] is True and preview_mp4.is_file()
+        assert reframed["probe"]["width"] == 540 and reframed["probe"]["height"] == 960
+
+        # 3. Warm parallel Playwright render_html_motion_frames (reuses 1 browser across calls + JPEG preview pipe)
+        html_file = tmp_path / "anim.html"
+        html_file.write_text("<html><body><script>window.__coeditSeek=(t)=>{}</script></body></html>", encoding="utf-8")
+
+        buf_jpg = io.BytesIO()
+        Image.new("RGB", (540, 960), (24, 90, 160)).save(buf_jpg, format="JPEG", quality=80)
+        jpg_bytes = buf_jpg.getvalue()
+        buf_png = io.BytesIO()
+        Image.new("RGB", (320, 320), (80, 180, 120)).save(buf_png, format="PNG")
+        png_bytes = buf_png.getvalue()
+
+        launches = {"count": 0}
+        pages_created = {"count": 0}
+
+        class _FakePage:
+            async def goto(self, *_a, **_k):
+                return None
+
+            async def evaluate(self, *_a, **_k):
+                return None
+
+            async def screenshot(self, path=None, type="png", **_k):
+                data = jpg_bytes if type == "jpeg" else png_bytes
+                if path:
+                    Path(path).write_bytes(data)
+                return data
+
+        class _FakeContext:
+            async def new_page(self):
+                pages_created["count"] += 1
+                return _FakePage()
+
+            async def close(self):
+                return None
+
+        class _FakeBrowser:
+            def __init__(self):
+                self._connected = True
+
+            def is_connected(self):
+                return self._connected
+
+            async def new_context(self, **_k):
+                return _FakeContext()
+
+            async def close(self):
+                self._connected = False
+
+        class _FakePwMgr:
+            def __init__(self):
+                self.chromium = type("Chromium", (), {"launch": self._launch})()
+
+            async def _launch(self):
+                launches["count"] += 1
+                return _FakeBrowser()
+
+            async def stop(self):
+                return None
+
+        class _FakeAsyncPwStarter:
+            async def start(self):
+                return _FakePwMgr()
+
+        import types
+
+        fake_pw_async = types.SimpleNamespace(async_playwright=lambda: _FakeAsyncPwStarter())
+        fake_pw_pkg = types.SimpleNamespace(async_api=fake_pw_async)
+        monkeypatch.setitem(sys.modules, "playwright", fake_pw_pkg)
+        monkeypatch.setitem(sys.modules, "playwright.async_api", fake_pw_async)
+        monkeypatch.setattr(genai_srv, "_playwright_py_ready", lambda: True)
+
+        test_worker = genai_srv._WarmPlaywrightWorker()
+        monkeypatch.setattr(genai_srv, "_PW_WORKER", test_worker)
+        try:
+            mp4_prev = tmp_path / "motion_prev.mp4"
+            r1 = genai_srv.render_html_motion_frames(
+                str(html_file),
+                str(mp4_prev),
+                duration_sec=0.5,
+                quality="preview",
+                parallel_workers=3,
+            )
+            assert r1["ok"] is True and mp4_prev.is_file()
+            assert r1["width"] == 540 and r1["height"] == 960 and r1["fps"] == 24
+            assert r1["capture_codec"] == "jpeg"
+            assert r1["workers_used"] == 3
+            assert launches["count"] == 1
+
+            still_png = tmp_path / "still.png"
+            r2 = genai_srv.render_html_motion_frames(
+                str(html_file),
+                str(still_png),
+                width=320,
+                height=320,
+                mode="png_still",
+            )
+            assert r2["ok"] is True and still_png.is_file()
+            # Reused the existing warm browser instead of cold-launching Chromium again
+            assert launches["count"] == 1
+        finally:
+            test_worker.close()
+
+    # 4. Single-invocation fused Blender EEVEE preview
+    blender_runs: list[str] = []
+    glb_asset = tmp_path / "shoe.glb"
+    glb_asset.write_bytes(b"glTF")
+
+    def _fake_run_blender(bpy_code: str, blend_file: str = "", prefer_live: bool = True):
+        blender_runs.append(bpy_code)
+        ast.parse(bpy_code)
+        # Materialize target output path referenced in render_snippet
+        out_png = tmp_path / "blender_fused.png"
+        Image.new("RGB", (540, 960), (20, 30, 50)).save(out_png)
+        return {"mode": "headless", "ok": True, "returncode": 0}
+
+    monkeypatch.setattr(blender_srv, "run_blender_script", _fake_run_blender)
+    fused_png = tmp_path / "blender_fused.png"
+    fused_res = blender_srv.stage_and_render_preview(
+        str(fused_png),
+        mood="cyber-neon",
+        asset_path=str(glb_asset),
+        move_type="orbit",
+        save_blend_path=str(tmp_path / "staged.blend"),
+    )
+    assert fused_res["ok"] is True and fused_res["engine"] == "eevee"
+    assert len(blender_runs) == 1
+    assert "BLENDER_EEVEE_NEXT" in blender_runs[0]
+    assert "import_scene.gltf" in blender_runs[0]
+    assert "BEZIER" in blender_runs[0]
+    assert "save_as_mainfile" in blender_runs[0]
+
+
+def test_phase3_parallel_vision_and_single_pass_qc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Single-pass inspect_video_qc + parallel contact sheet & cut-frame extraction."""
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+    import json as _json
+    import shutil as _shutil
+    import coedit_vision.server as vision_srv
+    from common.consent_store import verify_project_qa_evidence
+
+    ffmpeg = _shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg required for vision integration test")
+
+    p1 = tmp_path / "c1.mp4"
+    p2 = tmp_path / "c2.mp4"
+    clip = tmp_path / "cut_9x16.mp4"
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=crimson:s=540x960:d=1.2",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1.2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(p1),
+        ],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=royalblue:s=540x960:d=1.2",
+            "-f", "lavfi", "-i", "sine=frequency=660:duration=1.2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(p2),
+        ],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-i", str(p1), "-i", str(p2),
+            "-filter_complex", "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][a]",
+            "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(clip),
+        ],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+
+    sheet = tmp_path / "qc_sheet.png"
+    cuts = tmp_path / "qc_cuts.png"
+    qc = vision_srv.inspect_video_qc(
+        str(clip),
+        expected_aspect="9:16",
+        contact_sheet_png=str(sheet),
+        cut_frames_png=str(cuts),
+        cols=2,
+        rows=2,
+        safe_zone_9x16=True,
+    )
+    assert qc["ok"] is True
+    assert qc["passed"] is True
+    assert qc["aspect_check"] == "passed"
+    assert qc["resolution"] == "540x960"
+    assert qc["audio_present"] is True
+    assert sheet.is_file() and sheet.stat().st_size > 500
+    assert cuts.is_file() and cuts.stat().st_size > 500
+    assert qc["contact_sheet_png"] == str(sheet)
+    assert qc["cut_frames_png"] == str(cuts)
+
+    qa = _json.loads((tmp_path / ".coedit" / "qa_state.json").read_text(encoding="utf-8"))
+    entry = qa["targets"][str(clip.resolve())]
+    assert entry["checks"]["video_qc"]["passed"] is True
+    assert entry["checks"]["contact_sheet"]["diagnostic_only"] is True
+    assert entry["checks"]["cut_frames"]["diagnostic_only"] is True
+    assert verify_project_qa_evidence([str(clip)])["ok"] is True
+
+    # Standalone extract_contact_sheet & extract_cut_frames also work cleanly in parallel
+    cs2 = tmp_path / "sheet2.png"
+    cf2 = tmp_path / "cuts2.png"
+    assert vision_srv.extract_contact_sheet(str(clip), str(cs2), cols=2, rows=2, safe_zone_9x16=True)["ok"] is True
+    assert vision_srv.extract_cut_frames(str(clip), str(cf2), safe_zone_9x16=True)["ok"] is True
+    assert cs2.is_file() and cf2.is_file()

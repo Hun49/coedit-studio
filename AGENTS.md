@@ -13,9 +13,9 @@ Before creating, editing, or automating anything:
 ### 2. Understand Non-Technical Humans Without Jargon (`coedit-vision-director`)
 Assume the user has a vivid creative vision and **zero technical vocabulary**:
 - **Never** ask technical questions ("what bitrate, codec, focal length, LUFS, or keyframes do you want?").
-- Ask **3 to 5 simple, feeling- and choice-based questions** per round (mood, story/hook, visual references, target platform like TikTok/Reels/Shorts/Poster/3D, audio/music vibe) until no creative ambiguity remains.
+- Ask **3 to 5 simple, feeling- and choice-based questions** per round (mood, story/hook, visual references, target platform like TikTok/Reels/Shorts/Poster/3D, audio/music vibe) until no creative ambiguity remains — unless **Express Mode** (`speedProfile: "express"`) is active or inputs + creative direction are already crystal clear, in which case skip repetitive Q&A and move cleanly to brief confirmation + fast `540x960 @ 24fps` (`quality="preview"`) draft production.
 - Output a **plain-English Creative Brief** AND a **Required-Apps Check** (`check_task_requirements`) telling the user which installed apps are ready and which ones are missing or need to be opened/enabled.
-- Wait for brief approval before production starts.
+- Wait for brief approval before heavy production starts.
 
 ### 3. Sanctioned-Only App Integration, Consent & Single GUI Lock
 - **Consent Required**: Before controlling desktop windows (`coedit-pc-control`), running live Blender scripts (`prefer_live=True`), running ExtendScript (`coedit-adobe`), modifying Resolve timelines (`coedit-resolve`), editing CapCut draft folders (`coedit-capcut`), installing official bridges (`install_official_bridge`), or registering custom MCP servers (`scaffold_and_register_mcp(..., register_everywhere=True)`), obtain explicit user agreement via `record_user_consent`.

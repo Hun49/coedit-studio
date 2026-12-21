@@ -42,10 +42,64 @@ export function resolveToolsRoot() {
     root,
     binDir: path.join(root, "bin"),
     cacheDir: path.join(root, "cache"),
+    remotionCacheDir: path.join(root, "remotion-studio"),
     npmGlobalDir: path.join(root, "npm-global"),
     npmGlobalBinDir: process.platform === "win32" ? path.join(root, "npm-global") : path.join(root, "npm-global", "bin"),
     versionsFile: path.join(root, "versions.json"),
   };
+}
+
+export function getRemotionCacheStatus(coeditRoot) {
+  const { remotionCacheDir } = resolveToolsRoot();
+  const templateNm = coeditRoot
+    ? path.join(coeditRoot, "templates", "remotion-studio", "node_modules")
+    : "";
+  const sharedNm = path.join(remotionCacheDir, "node_modules");
+  const hasCli = (nm) => Boolean(nm && existsSync(path.join(nm, "@remotion", "cli", "package.json")));
+  if (hasCli(templateNm)) {
+    return { ready: true, cacheDir: path.dirname(templateNm), nodeModulesDir: templateNm, source: "template" };
+  }
+  if (hasCli(sharedNm)) {
+    return { ready: true, cacheDir: remotionCacheDir, nodeModulesDir: sharedNm, source: "tools_cache" };
+  }
+  return { ready: false, cacheDir: remotionCacheDir, nodeModulesDir: sharedNm, source: "not_installed" };
+}
+
+export async function ensureRemotionStudioCache({
+  coeditRoot,
+  spawnImpl = spawn,
+  onLog,
+  verifyIfPresent = true,
+} = {}) {
+  const status = getRemotionCacheStatus(coeditRoot);
+  if (verifyIfPresent && status.ready) {
+    return { ok: true, id: "remotion", ...status, skippedInstall: true };
+  }
+  const tplPkg = coeditRoot ? path.join(coeditRoot, "templates", "remotion-studio", "package.json") : "";
+  if (!tplPkg || !existsSync(tplPkg)) {
+    return { ok: false, id: "remotion", error: "remotion_template_missing" };
+  }
+  const { remotionCacheDir } = resolveToolsRoot();
+  mkdirSync(remotionCacheDir, { recursive: true });
+  copyFileSync(tplPkg, path.join(remotionCacheDir, "package.json"));
+  const tplLock = path.join(path.dirname(tplPkg), "package-lock.json");
+  if (existsSync(tplLock)) {
+    copyFileSync(tplLock, path.join(remotionCacheDir, "package-lock.json"));
+  }
+  const env = buildAugmentedEnv({ COEDIT_ROOT: coeditRoot }, coeditRoot);
+  const npmBin = findBinary(process.platform === "win32" ? ["npm.cmd", "npm"] : ["npm"], env);
+  if (!npmBin) {
+    return { ok: false, id: "remotion", error: "npm_not_found" };
+  }
+  onLog?.("Installing shared Remotion Studio dependencies once into CoEdit cache...");
+  const installArgs = existsSync(path.join(remotionCacheDir, "package-lock.json"))
+    ? ["ci", "--no-audit", "--no-fund"]
+    : ["install", "--no-audit", "--no-fund"];
+  const r = await runProcess(npmBin, installArgs, { cwd: remotionCacheDir, env, spawnImpl, onLog });
+  if (!r.ok) {
+    return { ok: false, id: "remotion", error: r.stderr.trim() || `npm install exited ${r.code}` };
+  }
+  return { ok: true, id: "remotion", ...getRemotionCacheStatus(coeditRoot), skippedInstall: false };
 }
 
 export function readVersionsManifest() {
@@ -596,6 +650,15 @@ export async function installManagedRuntimes({
           if (!r2.ok) throw new Error(r2.stderr || "playwright install chromium failed");
         }
         out = { ok: true, id: "playwright" };
+      } else if (target === "remotion") {
+        const remRes = await ensureRemotionStudioCache({
+          coeditRoot,
+          spawnImpl,
+          verifyIfPresent,
+          onLog: (m) => log(m, i, target),
+        });
+        if (!remRes.ok) throw new Error(remRes.error || "remotion cache setup failed");
+        out = remRes;
       } else if (target === "faster_whisper") {
         const env = buildAugmentedEnv({ COEDIT_ROOT: coeditRoot }, coeditRoot);
         const uvBin = findBinary(process.platform === "win32" ? ["uv.exe", "uv"] : ["uv"], env);
@@ -832,6 +895,7 @@ export function getToolchainStatus(coeditRoot) {
     npmGlobalBinDir,
     targetVersions: TARGET_TOOL_VERSIONS,
     managed,
+    remotionStudioCache: getRemotionCacheStatus(coeditRoot),
     installedCapabilities: readJsonSafe(installedFile, { items: [] }).items || [],
     capabilityRequests: readJsonSafe(reqFile, { requests: [] }).requests || [],
   };

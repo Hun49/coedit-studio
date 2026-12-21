@@ -14,8 +14,8 @@ import { z } from "zod";
 const execFileAsync = promisify(execFile);
 
 const APP_NAME = "__APP_SLUG__";
-const APP_TITLE = "__APP_TITLE__";
-const APP_EXE = "__APP_EXE__";
+const APP_TITLE = __APP_TITLE_LITERAL__;
+const APP_EXE = __APP_EXE_LITERAL__;
 const COEDIT_ROOT = process.env.COEDIT_ROOT || path.resolve(process.cwd());
 
 function normalizeKey(value) {
@@ -89,7 +89,7 @@ const server = new McpServer({
 server.registerTool(
   "healthcheck",
   {
-    description: "Check whether __APP_TITLE__ integration and user consent are ready.",
+    description: "Check whether __APP_TITLE_TEXT__ integration and user consent are ready.",
     inputSchema: {},
   },
   async () => ({
@@ -111,7 +111,7 @@ server.registerTool(
 server.registerTool(
   "inspect_app_state",
   {
-    description: "Read-only inspection of __APP_TITLE__ local files or config state.",
+    description: "Read-only inspection of __APP_TITLE_TEXT__ local files or config state.",
     inputSchema: {
       target: z.string().optional(),
     },
@@ -133,7 +133,7 @@ server.registerTool(
 server.registerTool(
   "run_app_cli",
   {
-    description: "Execute a consented __APP_TITLE__ CLI subcommand cleanly without shell injection.",
+    description: "Execute a consented __APP_TITLE_TEXT__ CLI subcommand cleanly without shell injection.",
     inputSchema: {
       args: z.array(z.string()).default([]),
     },

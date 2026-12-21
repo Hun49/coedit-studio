@@ -35,11 +35,12 @@ export function detectCalloutsFromTool(tool) {
 }
 
 export class AgentOrchestrator {
-  constructor({ coeditRoot, bundleRoot = ORCHESTRATOR_BUNDLE_ROOT, emitEvent, spawnFn = spawn }) {
+  constructor({ coeditRoot, bundleRoot = ORCHESTRATOR_BUNDLE_ROOT, emitEvent, spawnFn = spawn, getDiscoverySnapshot = null }) {
     this.coeditRoot = coeditRoot;
     this.bundleRoot = bundleRoot;
     this.emitEvent = emitEvent;
     this.spawnFn = spawnFn;
+    this.getDiscoverySnapshot = getDiscoverySnapshot;
     this.sessions = new Map();
     this.activeWorkers = new Map();
     this.provisionQueue = [];
@@ -72,25 +73,95 @@ export class AgentOrchestrator {
     };
   }
 
-  _getDisabledServers() {
+  _getProfile() {
     const profilePath = path.join(this.coeditRoot, ".coedit", "workspace_profile.json");
-    if (!existsSync(profilePath)) return [];
+    if (!existsSync(profilePath)) return {};
     try {
-      const profile = JSON.parse(readFileSync(profilePath, "utf8"));
-      return Array.isArray(profile?.disabledServers) ? profile.disabledServers : [];
+      const parsed = JSON.parse(readFileSync(profilePath, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : {};
     } catch {
-      return [];
+      return {};
     }
   }
 
-  _resolveDriverCmd(driver, { slug, conversationId, autoApprove = true }) {
+  _getDisabledServers() {
+    const profile = this._getProfile();
+    return Array.isArray(profile?.disabledServers) ? profile.disabledServers : [];
+  }
+
+  _getSpeedProfile() {
+    return this._getProfile()?.speedProfile === "express" ? "express" : "guided";
+  }
+
+  _getPrunedServers() {
+    const profile = this._getProfile();
+    if (profile.autoPruneUnusedMcps === false) return [];
+    const disabled = new Set(this._getDisabledServers().map((s) => String(s || "").trim().toLowerCase()));
+    const snap = typeof this.getDiscoverySnapshot === "function" ? this.getDiscoverySnapshot() : null;
+    if (!snap || !Array.isArray(snap.apps) || snap.apps.length === 0) return [];
+    const installedById = new Map(snap.apps.map((a) => [String(a.id || "").toLowerCase(), Boolean(a.installed)]));
+    const selectedSet = new Set((Array.isArray(profile.selectedApps) ? profile.selectedApps : []).map((s) => String(s).toLowerCase()));
+    const pruned = [];
+    for (const id of ["blender", "capcut"]) {
+      if (!disabled.has(id) && !selectedSet.has(id) && installedById.get(id) === false) {
+        pruned.push(id);
+      }
+    }
+    if (!disabled.has("resolve") && !selectedSet.has("davinci_resolve") && !selectedSet.has("resolve") && installedById.get("davinci_resolve") === false) {
+      pruned.push("resolve");
+    }
+    const adobeIds = ["photoshop", "after_effects", "premiere_pro", "illustrator"];
+    if (
+      !disabled.has("adobe") &&
+      !adobeIds.some((id) => selectedSet.has(id) || installedById.get(id) === true) &&
+      adobeIds.some((id) => installedById.has(id))
+    ) {
+      pruned.push("adobe");
+    }
+    return pruned;
+  }
+
+  _resolveDriverCmd(driver, { slug, conversationId, autoApprove = true, model = "", effort = "" }) {
     return resolveDriverCommand(driver, {
       coeditRoot: this.coeditRoot,
       slug,
       conversationId,
       autoApprove,
+      model,
+      effort,
       disabledServers: this._getDisabledServers(),
+      prunedServers: this._getPrunedServers(),
     });
+  }
+
+  _resolveDriverSettings(profile, driverId) {
+    const d = String(driverId || "agy").trim().toLowerCase();
+    const map = profile?.cliSettings;
+    const cfg = map && typeof map === "object" ? map[d] || {} : {};
+    return {
+      provider: typeof cfg?.provider === "string" ? cfg.provider.trim() : "",
+      model: typeof cfg?.model === "string" ? cfg.model.trim() : "",
+      effort: typeof cfg?.effort === "string" ? cfg.effort.trim().toLowerCase() : "",
+    };
+  }
+
+  invalidateIdleSessions() {
+    const profile = this._getProfile();
+    for (const sess of this.sessions.values()) {
+      if (sess.busy || !sess.proc) continue;
+      const cfg = this._resolveDriverSettings(profile, sess.driver);
+      const autoApprove = profile.autoApproveCliPermissions !== false;
+      if (
+        cfg.model !== (sess.model || "") ||
+        cfg.effort !== (sess.effort || "") ||
+        autoApprove !== sess.autoApprove
+      ) {
+        this._killSessionProc(sess);
+        sess.model = cfg.model;
+        sess.effort = cfg.effort;
+        sess.autoApprove = autoApprove;
+      }
+    }
   }
 
   async _buildTurnPrompt(slug, userPrompt, isFirstTurnInSession, { isSteer = false } = {}) {
@@ -98,6 +169,11 @@ export class AgentOrchestrator {
     const rev = detail?.state?.revision || 1;
     const phase = detail?.state?.phase || "intake";
     const disabledServers = this._getDisabledServers();
+    const speedProfile = this._getSpeedProfile();
+    const speedNote =
+      speedProfile === "express"
+        ? `- [Speed Mode: EXPRESS] Skip redundant Q&A when files or goal are clear: save the brief immediately, fire Turn-1 parallel subagents (batch_generate_assets / concurrent workers), render fast draft previews with quality="preview" (540x960 @ 24fps or stage_and_render_preview), and run single-pass inspect_video_qc before asking for final approval.`
+        : "";
     const disabledNote = disabledServers.length
       ? `- Disabled MCP servers by user in Settings (do NOT call tools from): ${disabledServers.map((s) => `coedit-${s}`).join(", ")}`
       : "";
@@ -107,6 +183,7 @@ export class AgentOrchestrator {
         `[Mid-Task Course Adjustment from User · project=${slug} · phase=${phase} · revision=v${rev}]`,
         `- Acknowledge the user's update directly in 1-2 plain everyday sentences before continuing.`,
         `- Stop stale edits or outdated subagents, adjust your script/brief/plan to match the new instruction, and reuse useful inputs without wasting work.`,
+        ...(speedNote ? [speedNote] : []),
         ...(disabledNote ? [disabledNote] : []),
         `- When presenting a brief, preview, or final cut for review, summarize what you built and ask targeted feedback questions. If the user rejects it or asks to redo/re-script, call reset_project_for_revision(slug="${slug}", ...) to archive old drafts cleanly (never deleting inputs/), rewrite deeper, and re-run subagents + Vision QA.`,
         "",
@@ -120,25 +197,58 @@ export class AgentOrchestrator {
       `- Active project slug: ${slug} (revision v${rev})`,
       `- Project directory: projects/${slug}/`,
       `- Current input files (${inputsList.length}): ${inputsList.join(", ") || "(none uploaded yet)"}`,
+      ...(speedNote ? [speedNote] : []),
       ...(disabledNote ? [disabledNote] : []),
-      `- Follow CoEdit workflow: run coedit_preflight_check, clarify creative vision in plain non-technical terms if vague, use parallel coedit_media_editor/coedit_designer/coedit_3d_artist/coedit_app_controller/coedit_qa_reviewer subagents cleanly (coedit-subagent-directing), request missing skills/CLIs/plugins via request_capability_install (never run unconsented installs), require real previews under projects/${slug}/preview/ before final outputs, ask user feedback at reviews, and call reset_project_for_revision if the user rejects a pass and asks for a remake.`,
+      `- Follow CoEdit workflow: run coedit_preflight_check, clarify creative vision in plain non-technical terms if vague, use parallel coedit_media_editor/coedit_designer/coedit_3d_artist/coedit_app_controller/coedit_qa_reviewer subagents cleanly (coedit-subagent-directing), request missing skills/CLIs/plugins via request_capability_install (never run unconsented installs), require real fast quality="preview" previews under projects/${slug}/preview/ before final outputs, ask user feedback at reviews, and call reset_project_for_revision if the user rejects a pass and asks for a remake.`,
       "",
       "User request:",
     ].join("\n");
     return `${header}\n${userPrompt}`;
   }
 
-  async _persistConversationId(slug, conversationId) {
+  async _persistConversationId(slug, conversationId, driver = "") {
     if (!conversationId) return;
+    const cleanDriver = String(driver || "").trim().toLowerCase();
     await updateProjectJsonLocked(this.coeditRoot, slug, (state) => {
-      if (state.conversation_id === conversationId) return state;
+      const nextMap = {
+        ...(state.conversation_ids && typeof state.conversation_ids === "object" ? state.conversation_ids : {}),
+        ...(cleanDriver ? { [cleanDriver]: conversationId } : {}),
+      };
+      if (
+        state.conversation_id === conversationId &&
+        (!cleanDriver || state.conversation_driver === cleanDriver) &&
+        state.conversation_ids?.[cleanDriver] === conversationId
+      ) {
+        return state;
+      }
       state.conversation_id = conversationId;
+      if (cleanDriver) {
+        state.conversation_driver = cleanDriver;
+        state.conversation_ids = nextMap;
+      }
       state.updated_at_ms = Date.now();
       return state;
     });
   }
 
-  async sendChatMessage({ slug, prompt, driver = "", attachments = [], mode = "queue" }) {
+  _resolveDriverConversationId(projectState, targetDriver) {
+    const d = String(targetDriver || "agy").trim().toLowerCase();
+    const map = projectState?.conversation_ids;
+    if (map && typeof map === "object" && typeof map[d] === "string" && map[d]) {
+      return map[d];
+    }
+    const legacy = projectState?.conversation_id || null;
+    if (!legacy) return null;
+    if (projectState?.conversation_driver && projectState.conversation_driver !== d) {
+      return null;
+    }
+    if (d !== "opencode" && String(legacy).startsWith("ses_")) {
+      return null;
+    }
+    return legacy;
+  }
+
+  async sendChatMessage({ slug, prompt, driver = "", model = "", effort = "", attachments = [], mode = "queue" }) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) {
       return { ok: false, error: "empty_prompt" };
@@ -157,16 +267,13 @@ export class AgentOrchestrator {
 
     this.emitEvent("project.updated", { slug });
 
-    const profilePath = path.join(this.coeditRoot, ".coedit", "workspace_profile.json");
-    let profile = {};
-    if (existsSync(profilePath)) {
-      try {
-        profile = JSON.parse(readFileSync(profilePath, "utf8"));
-      } catch {}
-    }
-
+    const profile = this._getProfile();
     const chosenDriver = driver || profile.cliAgent || "agy";
     const autoApprove = profile.autoApproveCliPermissions !== false;
+    const savedCfg = this._resolveDriverSettings(profile, chosenDriver);
+    const chosenModel = typeof model === "string" && model.trim() ? model.trim() : savedCfg.model;
+    const chosenEffort = typeof effort === "string" && effort.trim() ? effort.trim().toLowerCase() : savedCfg.effort;
+    const expectedConvId = this._resolveDriverConversationId(detail.state, chosenDriver);
 
     let sess = this.sessions.get(slug);
     if (!sess) {
@@ -174,7 +281,9 @@ export class AgentOrchestrator {
         slug,
         driver: chosenDriver,
         autoApprove,
-        conversationId: detail.state?.conversation_id || null,
+        model: chosenModel,
+        effort: chosenEffort,
+        conversationId: expectedConvId,
         proc: null,
         busy: false,
         queue: [],
@@ -183,10 +292,21 @@ export class AgentOrchestrator {
         activeTurn: null,
       };
       this.sessions.set(slug, sess);
-    } else if ((driver && driver !== sess.driver) || autoApprove !== sess.autoApprove) {
+    } else if (
+      chosenDriver !== sess.driver ||
+      autoApprove !== sess.autoApprove ||
+      chosenModel !== (sess.model || "") ||
+      chosenEffort !== (sess.effort || "")
+    ) {
       this._killSessionProc(sess);
-      if (driver) sess.driver = driver;
+      if (chosenDriver !== sess.driver) {
+        sess.driver = chosenDriver;
+        sess.conversationId = expectedConvId;
+        sess.turnsSent = 0;
+      }
       sess.autoApprove = autoApprove;
+      sess.model = chosenModel;
+      sess.effort = chosenEffort;
     }
 
     const steerMode = mode === "steer" && sess.busy;
@@ -235,6 +355,59 @@ export class AgentOrchestrator {
         });
       }
     });
+  }
+
+  async prewarmSession(slug, { driver = "" } = {}) {
+    const profile = this._getProfile();
+    const chosenDriver = driver || profile.cliAgent || "agy";
+    if (chosenDriver !== "agy") {
+      return { ok: true, skipped: "non_warm_driver", driver: chosenDriver };
+    }
+    const detail = await getProjectDetail(this.coeditRoot, slug);
+    if (!detail) {
+      return { ok: false, error: "project_not_found" };
+    }
+    const autoApprove = profile.autoApproveCliPermissions !== false;
+    const savedCfg = this._resolveDriverSettings(profile, "agy");
+    let sess = this.sessions.get(slug);
+    if (!sess) {
+      sess = {
+        slug,
+        driver: "agy",
+        autoApprove,
+        model: savedCfg.model,
+        effort: savedCfg.effort,
+        conversationId: this._resolveDriverConversationId(detail.state, "agy"),
+        proc: null,
+        busy: false,
+        queue: [],
+        turnsSent: 0,
+        lineBuffer: "",
+        activeTurn: null,
+      };
+      this.sessions.set(slug, sess);
+    } else if (
+      !sess.busy &&
+      (savedCfg.model !== (sess.model || "") || savedCfg.effort !== (sess.effort || "") || autoApprove !== sess.autoApprove)
+    ) {
+      this._killSessionProc(sess);
+      sess.model = savedCfg.model;
+      sess.effort = savedCfg.effort;
+      sess.autoApprove = autoApprove;
+    }
+    if (sess.proc && !sess.proc.killed) {
+      return { ok: true, alreadyWarm: true, slug };
+    }
+    if (this.spawnFn === spawn) {
+      const env = buildAugmentedEnv({ COEDIT_ROOT: this.coeditRoot }, this.coeditRoot);
+      const isWin = process.platform === "win32";
+      const agyBin = findBinary(isWin ? ["agy.exe", "agy.cmd", "agy"] : ["agy"], env);
+      if (!agyBin) {
+        return { ok: true, skipped: "agy_not_installed", slug };
+      }
+    }
+    this._ensureWarmAgyProcess(sess);
+    return { ok: true, prewarmed: true, slug };
   }
 
   _killSessionProc(sess) {
@@ -290,6 +463,8 @@ export class AgentOrchestrator {
       slug: sess.slug,
       conversationId: sess.conversationId,
       autoApprove: sess.autoApprove,
+      model: sess.model || "",
+      effort: sess.effort || "",
     });
     const proc = this.spawnFn(spec.exe, spec.args, {
       cwd: this.coeditRoot,
@@ -315,6 +490,9 @@ export class AgentOrchestrator {
     proc.stderr?.on("data", (chunk) => {
       if (sess.proc !== proc) return;
       const text = chunk.toString("utf8");
+      if (sess.activeTurn) {
+        sess.activeTurn.stderr = `${sess.activeTurn.stderr || ""}${text}`.slice(-2000);
+      }
       this.emitEvent("console.data", { slug: sess.slug, stream: "agent_stderr", chunk: text });
     });
 
@@ -342,9 +520,17 @@ export class AgentOrchestrator {
         const turn = sess.activeTurn;
         sess.activeTurn = null;
         sess.busy = false;
-        const msg = turn.text || (code === 0 ? "" : `Agent process exited with code ${code}`);
+        const errDetail = (turn.error || turn.stderr || "").trim();
+        const msg =
+          turn.text ||
+          (code === 0
+            ? ""
+            : errDetail
+            ? `agy failed (exit code ${code}): ${errDetail}`
+            : `Agent (agy) exited with code ${code}`);
         if (code !== 0) {
-          this.emitEvent("agent.error", { slug: sess.slug, error: "process_exited", code, message: msg });
+          if (/not found/i.test(errDetail)) sess.conversationId = null;
+          this.emitEvent("agent.error", { slug: sess.slug, error: "process_exited", driver: "agy", code, message: msg });
         }
         turn.finish({ ok: code === 0, response: msg, exitCode: code });
         this._drainQueue(sess);
@@ -359,7 +545,7 @@ export class AgentOrchestrator {
 
     if (ev.conversationId) {
       sess.conversationId = ev.conversationId;
-      this._persistConversationId(sess.slug, ev.conversationId);
+      this._persistConversationId(sess.slug, ev.conversationId, sess.driver);
     }
 
     const turn = sess.activeTurn;
@@ -421,9 +607,13 @@ export class AgentOrchestrator {
     if (ev.kind === "result") {
       if (turn && ev.response) turn.resultResponse = ev.response;
       if (turn && ev.status) turn.resultStatus = ev.status;
+      if (turn && ev.error) turn.error = ev.error;
+      if (ev.status === "ERROR" && /not found/i.test(String(ev.error || ""))) {
+        sess.conversationId = null;
+      }
       if (!persistResult) return;
 
-      const finalText = ev.response || turn?.text || "";
+      const finalText = ev.response || turn?.text || (ev.status === "ERROR" ? ev.error || "Agent returned an error." : "");
       const assistantMsg = await appendProjectMessage(this.coeditRoot, sess.slug, {
         role: "assistant",
         content: finalText,
@@ -442,6 +632,14 @@ export class AgentOrchestrator {
         usage: ev.usage,
         message: assistantMsg,
       });
+      if (ev.status === "ERROR") {
+        this.emitEvent("agent.error", {
+          slug: sess.slug,
+          error: "agent_result_error",
+          driver: sess.driver,
+          message: ev.error || finalText || "The agent returned an error.",
+        });
+      }
       this.emitEvent("project.updated", { slug: sess.slug });
 
       if (turn) {
@@ -516,6 +714,8 @@ export class AgentOrchestrator {
       slug: sess.slug,
       conversationId: sess.conversationId,
       autoApprove: sess.autoApprove,
+      model: sess.model || "",
+      effort: sess.effort || "",
     });
     const runArgs = [...spec.args, wrappedPrompt];
 
@@ -528,6 +728,8 @@ export class AgentOrchestrator {
     sess.proc = child;
     sess.activeTurn = {
       text: "",
+      error: "",
+      stderr: "",
       tools: [],
       subagents: [],
       startedAtMs: Date.now(),
@@ -549,7 +751,11 @@ export class AgentOrchestrator {
     });
     child.stderr?.on("data", (d) => {
       if (sess.proc !== child) return;
-      this.emitEvent("console.data", { slug: sess.slug, stream: "agent_stderr", chunk: d.toString("utf8") });
+      const chunk = d.toString("utf8");
+      if (sess.activeTurn) {
+        sess.activeTurn.stderr = `${sess.activeTurn.stderr || ""}${chunk}`.slice(-2000);
+      }
+      this.emitEvent("console.data", { slug: sess.slug, stream: "agent_stderr", chunk });
     });
     child.on("error", async (err) => {
       if (sess.proc !== child || oneShotSettled) return;
@@ -580,10 +786,14 @@ export class AgentOrchestrator {
       }
       const turn = sess.activeTurn;
       const finalOut = (turn?.resultResponse || turn?.text || "").trim();
-      const succeeded = code === 0 && turn?.resultStatus !== "ERROR";
+      const errDetail = (turn?.error || turn?.stderr || "").trim();
+      const succeeded = code === 0 && turn?.resultStatus !== "ERROR" && !turn?.error;
+      const failureText = errDetail
+        ? `${sess.driver} failed${code !== null && code !== 0 ? ` (exit code ${code})` : ""}: ${errDetail}`
+        : `Agent (${sess.driver}) exited with code ${code}`;
       const assistantMsg = await appendProjectMessage(this.coeditRoot, sess.slug, {
         role: "assistant",
-        content: finalOut || (succeeded ? "(completed)" : `Exited with code ${code}`),
+        content: finalOut || (succeeded ? "(completed)" : failureText),
         tools: turn?.tools || [],
         subagents: turn?.subagents || [],
         status: succeeded ? "done" : "error",
@@ -592,8 +802,19 @@ export class AgentOrchestrator {
         slug: sess.slug,
         status: succeeded ? "SUCCESS" : "ERROR",
         response: assistantMsg.content,
+        error: succeeded ? null : errDetail || failureText,
         message: assistantMsg,
       });
+      if (!succeeded) {
+        if (/not found/i.test(errDetail)) sess.conversationId = null;
+        this.emitEvent("agent.error", {
+          slug: sess.slug,
+          error: "process_exited",
+          driver: sess.driver,
+          code,
+          message: errDetail ? failureText : `${failureText} — try switching CLI engine in the topbar (e.g. agy) or checking CLI auth.`,
+        });
+      }
       this.emitEvent("project.updated", { slug: sess.slug });
       sess.proc = null;
       sess.activeTurn = null;

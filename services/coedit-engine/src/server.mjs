@@ -12,13 +12,14 @@ const ENGINE_BUNDLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 function readEngineVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(ENGINE_BUNDLE_ROOT, "services", "coedit-engine", "package.json"), "utf8"));
-    return String(pkg?.version || "0.5.0-beta.1");
+    return String(pkg?.version || "0.6.0-beta.2");
   } catch {
-    return "0.5.0-beta.1";
+    return "0.6.0-beta.2";
   }
 }
 const ENGINE_VERSION = readEngineVersion();
 import { AgentOrchestrator } from "./agentOrchestrator.mjs";
+import { discoverCliModels } from "./cliCatalog.mjs";
 import {
   invalidateDiscoveryCache,
   invalidateToolingCache,
@@ -121,6 +122,7 @@ export async function createCoeditEngine({
   let activeRoot = path.resolve(initialRoot);
   const discoveryCache = { timestampMs: 0, data: null };
   const toolingCache = new Map();
+  const cliModelsCache = new Map();
   const wsClients = new Set();
   const authorizedImportPaths = new Set();
   function authorizeImportPaths(paths = []) {
@@ -227,6 +229,7 @@ export async function createCoeditEngine({
     bundleRoot: ENGINE_BUNDLE_ROOT,
     emitEvent: broadcast,
     spawnFn,
+    getDiscoverySnapshot: () => discoveryCache.data,
   });
   let pythonBridge = createPythonBridge({ coeditRoot: activeRoot, bundleRoot: ENGINE_BUNDLE_ROOT });
 
@@ -259,6 +262,7 @@ export async function createCoeditEngine({
       bundleRoot: ENGINE_BUNDLE_ROOT,
       emitEvent: broadcast,
       spawnFn,
+      getDiscoverySnapshot: () => discoveryCache.data,
     });
     pythonBridge = createPythonBridge({ coeditRoot: activeRoot, bundleRoot: ENGINE_BUNDLE_ROOT });
     watcher = startStateWatcher(activeRoot, (ev, d) => {
@@ -310,7 +314,7 @@ export async function createCoeditEngine({
     }
 
     if (req.method === "OPTIONS") {
-      res.writeHead(isLocalOrigin ? 204 : 403);
+      res.writeHead(isAllowedLocalOrigin(origin) ? 204 : 403);
       res.end();
       return;
     }
@@ -397,6 +401,7 @@ export async function createCoeditEngine({
           status: inv.status,
           workspaceName: path.basename(activeRoot),
           selectedCli: state.profile?.cliAgent || "agy",
+          speedProfile: state.profile?.speedProfile === "express" ? "express" : "guided",
           cliAgents: (inv.cliAgents || []).map((c) => ({ id: c.id, installed: Boolean(c.installed) })),
           runtimesReady: Object.fromEntries(
             Object.entries(inv.runtimes || {}).map(([k, v]) => [k, Boolean(v)])
@@ -452,7 +457,11 @@ export async function createCoeditEngine({
           (curProfile) => ({
             ...(curProfile && typeof curProfile === "object" ? curProfile : {}),
             cliAgent: body.cliAgent || "agy",
-            autoApproveCliPermissions: body.autoApproveCliPermissions !== false,
+            speedProfile:
+              String(body.speedProfile || curProfile?.speedProfile || "").trim().toLowerCase() === "express"
+                ? "express"
+                : "guided",
+            autoApproveCliPermissions: body.autoApproveCliPermissions === true,
             selectedApps: Array.isArray(body.selectedApps) ? body.selectedApps : [],
             customApps: Array.isArray(body.customApps) ? body.customApps : [],
             onboardingCompleted: true,
@@ -595,33 +604,92 @@ export async function createCoeditEngine({
         return;
       }
 
+      if (req.method === "GET" && pathname === "/api/cli/models") {
+        const driver = urlObj.searchParams.get("driver") || "";
+        const refresh = urlObj.searchParams.get("refresh") === "1";
+        const catalog = await discoverCliModels({
+          coeditRoot: activeRoot,
+          driver,
+          force: refresh,
+          cache: cliModelsCache,
+          discoverySnapshot: discoveryCache.data,
+        });
+        sendJson(res, 200, catalog);
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/profile") {
         const body = await readJsonBody(req);
+        let nextSpeedProfile;
+        if (body.speedProfile !== undefined) {
+          const sp = String(body.speedProfile || "").trim().toLowerCase();
+          if (sp !== "guided" && sp !== "express") {
+            sendJson(res, 400, { ok: false, error: "invalid_speed_profile", expected: ["guided", "express"] });
+            return;
+          }
+          nextSpeedProfile = sp;
+        }
+        let cliSettingsPatch = null;
+        if (body.cliSettings !== undefined) {
+          if (!body.cliSettings || typeof body.cliSettings !== "object" || Array.isArray(body.cliSettings)) {
+            sendJson(res, 400, { ok: false, error: "invalid_cli_settings" });
+            return;
+          }
+          cliSettingsPatch = {};
+          for (const [rawDriver, rawCfg] of Object.entries(body.cliSettings)) {
+            const dKey = String(rawDriver || "").trim().toLowerCase();
+            if (!dKey || !rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg)) continue;
+            const cleanCfg = {};
+            if ("provider" in rawCfg) cleanCfg.provider = String(rawCfg.provider || "").trim();
+            if ("model" in rawCfg) cleanCfg.model = String(rawCfg.model || "").trim();
+            if ("effort" in rawCfg) cleanCfg.effort = String(rawCfg.effort || "").trim().toLowerCase();
+            cliSettingsPatch[dKey] = cleanCfg;
+          }
+        }
         const nextProfile = await updateJsonStateLocked(
           activeRoot,
           "workspace_profile.mutex",
           "workspace_profile.json",
           {},
-          (curProfile) => ({
-            ...(curProfile && typeof curProfile === "object" ? curProfile : {}),
-            ...(typeof body.cliAgent === "string" && body.cliAgent.trim() ? { cliAgent: body.cliAgent.trim() } : {}),
-            ...(typeof body.autoApproveCliPermissions === "boolean"
-              ? { autoApproveCliPermissions: body.autoApproveCliPermissions }
-              : {}),
-            ...(Array.isArray(body.disabledServers)
-              ? {
-                  disabledServers: [
-                    ...new Set(
-                      body.disabledServers
-                        .map((s) => String(s || "").trim().toLowerCase().replace(/^coedit[-_]/, ""))
-                        .filter(Boolean)
-                    ),
-                  ].sort(),
-                }
-              : {}),
-            updatedAtMs: Date.now(),
-          })
+          (curProfile) => {
+            const prevCliSettings =
+              curProfile?.cliSettings && typeof curProfile.cliSettings === "object" && !Array.isArray(curProfile.cliSettings)
+                ? curProfile.cliSettings
+                : {};
+            let mergedCliSettings;
+            if (cliSettingsPatch) {
+              mergedCliSettings = { ...prevCliSettings };
+              for (const [dKey, patchCfg] of Object.entries(cliSettingsPatch)) {
+                mergedCliSettings[dKey] = {
+                  ...(prevCliSettings[dKey] && typeof prevCliSettings[dKey] === "object" ? prevCliSettings[dKey] : {}),
+                  ...patchCfg,
+                };
+              }
+            }
+            return {
+              ...(curProfile && typeof curProfile === "object" ? curProfile : {}),
+              ...(typeof body.cliAgent === "string" && body.cliAgent.trim() ? { cliAgent: body.cliAgent.trim() } : {}),
+              ...(nextSpeedProfile ? { speedProfile: nextSpeedProfile } : {}),
+              ...(mergedCliSettings ? { cliSettings: mergedCliSettings } : {}),
+              ...(typeof body.autoApproveCliPermissions === "boolean"
+                ? { autoApproveCliPermissions: body.autoApproveCliPermissions }
+                : {}),
+              ...(Array.isArray(body.disabledServers)
+                ? {
+                    disabledServers: [
+                      ...new Set(
+                        body.disabledServers
+                          .map((s) => String(s || "").trim().toLowerCase().replace(/^coedit[-_]/, ""))
+                          .filter(Boolean)
+                      ),
+                    ].sort(),
+                  }
+                : {}),
+              updatedAtMs: Date.now(),
+            };
+          }
         );
+        orchestrator.invalidateIdleSessions();
         broadcast("tooling.updated", { profileUpdated: true });
         sendJson(res, 200, { ok: true, profile: nextProfile });
         return;
@@ -735,6 +803,7 @@ export async function createCoeditEngine({
           return;
         }
         const trustTier = classifyTrustTier(activeRoot, { kind, source });
+        const originSlug = String(body.originSlug || body.origin_slug || body.slug || "").trim() || null;
         const entry = {
           id: `cap-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`,
           kind,
@@ -744,6 +813,7 @@ export async function createCoeditEngine({
           destination: body.destination || (kind === "skill" ? `.agents/skills/${name.toLowerCase()}` : "~/.coedit/tools/"),
           license_note: body.license_note || (trustTier === "external_unverified" ? "Verify external license before commercial distribution." : "Official / catalog source"),
           trust_tier: trustTier,
+          originSlug,
           status: "pending",
           created_at_ms: Date.now(),
           updated_at_ms: Date.now(),
@@ -836,9 +906,12 @@ export async function createCoeditEngine({
           invalidateToolingCache(toolingCache);
           broadcast("capabilities.updated", { id, status: "installed" });
           broadcast("tooling.updated", { capabilityInstalled: claimedTarget.name });
-          if (body.notifyAgent !== false && body.slug) {
+          const requestedSlug = String(body.slug || "").trim();
+          const originSlug = String(claimedTarget.originSlug || claimedTarget.origin_slug || "").trim();
+          const notifyTargetSlug = requestedSlug && originSlug && requestedSlug !== originSlug ? "" : originSlug || requestedSlug;
+          if (body.notifyAgent !== false && notifyTargetSlug) {
             orchestrator.sendChatMessage({
-              slug: String(body.slug),
+              slug: notifyTargetSlug,
               prompt: `User trusted and installed '${claimedTarget.name}' (${claimedTarget.kind}). Continue the task using it cleanly.`,
             });
           }
@@ -1090,10 +1163,19 @@ export async function createCoeditEngine({
             slug,
             prompt: body.prompt || "",
             driver: body.driver || "",
+            model: body.model || "",
+            effort: body.effort || "",
             attachments: body.attachments || [],
             mode: body.mode === "steer" ? "steer" : "queue",
           });
           sendJson(res, resChat.ok ? 200 : 400, resChat);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "prewarm") {
+          const body = await readJsonBody(req);
+          const resWarm = await orchestrator.prewarmSession(slug, { driver: body.driver || "" });
+          sendJson(res, resWarm.ok ? 200 : 400, resWarm);
           return;
         }
 
@@ -1181,18 +1263,33 @@ export async function createCoeditEngine({
 
       sendJson(res, 404, { ok: false, error: "route_not_found" });
     } catch (err) {
+      const errCode = String(err?.code || "");
+      const errMessage = String(err?.message || "internal_server_error");
       const status =
-        err.message === "payload_too_large"
+        errCode === "STATE_MUTEX_TIMEOUT"
+          ? 503
+          : errMessage === "payload_too_large"
           ? 413
-          : err.message === "invalid_json_body"
+          : errMessage === "invalid_json_body"
           ? 400
           : 500;
+      if (res.headersSent) {
+        try {
+          res.end();
+        } catch {}
+        return;
+      }
       if (status === 413) {
         res.setHeader("Connection", "close");
       }
+      if (status >= 500) {
+        try {
+          console.error(`[coedit-engine] request failed ${req.method} ${req.url}:`, errMessage);
+        } catch {}
+      }
       sendJson(res, status, {
         ok: false,
-        error: err.message,
+        error: status >= 500 && errMessage !== "STATE_MUTEX_TIMEOUT" ? "internal_server_error" : errMessage,
       });
     }
   });

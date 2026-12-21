@@ -67,6 +67,14 @@ export class CoEditClient {
     return this._request("GET", "/api/tooling");
   }
 
+  getCliModels({ driver = "", refresh = false } = {}) {
+    const qs = new URLSearchParams();
+    if (driver) qs.set("driver", driver);
+    if (refresh) qs.set("refresh", "1");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this._request("GET", `/api/cli/models${suffix}`);
+  }
+
   setServerEnabled(serverName, enabled) {
     return this._request("POST", "/api/servers", { serverName, enabled: Boolean(enabled) });
   }
@@ -179,13 +187,19 @@ export class CoEditClient {
     )}/${encodeURIComponent(name)}?token=${encodeURIComponent(this.token)}`;
   }
 
-  sendChat(slug, { prompt, driver = "", attachments = [], mode = "queue" }) {
+  sendChat(slug, { prompt, driver = "", model = "", effort = "", attachments = [], mode = "queue" }) {
     return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/chat`, {
       prompt,
       driver,
+      model,
+      effort,
       attachments,
       mode,
     });
+  }
+
+  prewarmProject(slug, driver = "") {
+    return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/prewarm`, { driver });
   }
 
   abortChat(slug) {

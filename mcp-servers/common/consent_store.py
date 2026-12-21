@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -238,6 +239,64 @@ def has_user_consent(
     )
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _ui_session_candidates() -> list[Path]:
+    root = get_coedit_root()
+    real_root = root.resolve()
+    raw_custom_dir = os.environ.get("COEDIT_UI_SESSIONS_DIR") or ""
+    sessions_dir = Path(raw_custom_dir).resolve() if raw_custom_dir.strip() else (Path.home() / ".coedit" / "ui_sessions")
+    digest = hashlib.sha256(str(real_root).encode("utf-8")).hexdigest()
+    return [sessions_dir / f"{digest}.json", root / ".coedit" / "ui_session.json"]
+
+
+def _evaluate_ui_session_file(session_file: Path) -> dict[str, Any]:
+    if not session_file.exists():
+        return {"present": False, "ui_active": False, "ui_verified": False, "source": "agent_reported"}
+    try:
+        sess = json.loads(session_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {"present": True, "ui_active": True, "ui_verified": False, "source": "agent_reported", "corrupted": True}
+    try:
+        pid = int(sess.get("pid") or 0)
+    except Exception:
+        pid = 0
+    digest = str(sess.get("secret_digest") or "")
+    if not pid or not _pid_alive(pid):
+        return {"present": True, "ui_active": False, "ui_verified": False, "source": "agent_reported"}
+    supplied = os.environ.get("COEDIT_UI_APPROVAL_SECRET", "").strip()
+    verified = bool(supplied and digest and hmac.compare_digest(sha256_hex(supplied), digest))
+    return {
+        "present": True,
+        "ui_active": True,
+        "ui_verified": verified,
+        "source": "desktop_ui" if verified else "agent_reported",
+    }
+
+
+def resolve_ui_approval_context() -> dict[str, Any]:
+    """Resolve whether a live desktop session exists and whether this process holds its approval secret."""
+    candidates = _ui_session_candidates()
+    # Prefer the out-of-workspace mirror so deleting local metadata cannot weaken the gate.
+    ext_ctx = _evaluate_ui_session_file(candidates[0])
+    if ext_ctx.get("ui_active") or ext_ctx.get("corrupted"):
+        return {k: v for k, v in ext_ctx.items() if k != "present"}
+    local_ctx = _evaluate_ui_session_file(candidates[1])
+    return {k: v for k, v in local_ctx.items() if k != "present"}
+
+
 def set_user_consent(app_name: str, granted: bool, scope: str = "ui-and-bridge", note: str = "") -> dict[str, Any]:
     key = app_name.strip().lower()
     if not key:
@@ -255,8 +314,52 @@ def set_user_consent(app_name: str, granted: bool, scope: str = "ui-and-bridge",
             "note": note,
             "updated_at_ms": int(time.time() * 1000),
         }
+        # Clear matching pending requests when a grant decision is recorded from the UI.
+        pending = ledger.get("pending")
+        if isinstance(pending, list):
+            norm = normalize_app_key(key)
+            ledger["pending"] = [
+                p for p in pending
+                if not (isinstance(p, dict) and normalize_app_key(str(p.get("app_name") or "")) == norm)
+            ]
         _write_json(path, ledger)
         return ledger
+
+    return _with_named_mutex("consent.mutex", _op)
+
+
+def request_user_consent(app_name: str, scope: str = "ui-and-bridge", note: str = "") -> dict[str, Any]:
+    """Record a pending consent request that only the user can approve in the CoEdit desktop UI."""
+    key = app_name.strip().lower()
+    if not key:
+        return {"ok": False, "error": "app_name_required"}
+
+    def _op() -> dict[str, Any]:
+        path = _state_dir() / "consent.json"
+        ledger = get_consent_ledger()
+        if ledger.get("corrupted"):
+            ledger = {"grants": {}}
+        now = int(time.time() * 1000)
+        pending = list(ledger.get("pending") or []) if isinstance(ledger.get("pending"), list) else []
+        norm = normalize_app_key(key)
+        existing = next(
+            (p for p in pending if isinstance(p, dict) and normalize_app_key(str(p.get("app_name") or "")) == norm),
+            None,
+        )
+        if existing:
+            return {"ok": True, "status": "pending_user_approval", "request": existing}
+        req = {
+            "id": f"consent-{uuid.uuid4().hex[:10]}",
+            "app_name": key,
+            "scope": _normalize_scope(scope),
+            "note": note,
+            "status": "pending_user_approval",
+            "requested_at_ms": now,
+        }
+        pending.append(req)
+        ledger["pending"] = pending[-50:]
+        _write_json(path, ledger)
+        return {"ok": True, "status": "pending_user_approval", "request": req}
 
     return _with_named_mutex("consent.mutex", _op)
 
@@ -374,6 +477,33 @@ def release_ui_lock(workflow_id: str = "", force: bool = False) -> dict[str, Any
             }
         path.unlink(missing_ok=True)
         return {"ok": True, "released": True, "previous_holder": cur}
+
+    return _with_lock_mutex(_op)
+
+
+def renew_ui_lock(workflow_id: str = "", ttl_sec: float = 45.0) -> dict[str, Any]:
+    """Extend the cooperative GUI lock lease for long-running UI/export actions."""
+    if ttl_sec <= 0:
+        return {"ok": False, "error": "invalid_ttl"}
+    effective_wf = resolve_ui_workflow_id(workflow_id)
+
+    def _op() -> dict[str, Any]:
+        path = _state_dir() / "ui_lock.json"
+        cur, corrupted = _read_lock_strict(path)
+        if corrupted:
+            return {"ok": False, "error": "corrupted_ui_lock_file"}
+        if not cur:
+            return {"ok": False, "error": "ui_lock_not_held"}
+        now = int(time.time() * 1000)
+        if now >= int(cur.get("expires_at_ms") or 0):
+            return {"ok": False, "error": "ui_lock_expired"}
+        cur_wf = str(cur.get("workflow_id") or "")
+        if not effective_wf or not cur_wf or cur_wf != effective_wf:
+            return {"ok": False, "error": "ui_lock_not_owner", "holder": cur}
+        cur["expires_at_ms"] = now + int(round(ttl_sec * 1000))
+        cur["renewed_at_ms"] = now
+        _write_json(path, cur)
+        return {"ok": True, "lock": cur}
 
     return _with_lock_mutex(_op)
 
@@ -791,6 +921,7 @@ def create_capability_request(
     reason: str,
     destination: str = "",
     license_note: str = "",
+    origin_slug: str = "",
 ) -> dict[str, Any]:
     clean_kind = kind.strip().lower()
     if clean_kind not in {"skill", "npm_tool", "plugin", "cli", "runtime"}:
@@ -829,6 +960,7 @@ def create_capability_request(
             "destination": destination.strip() or default_dest,
             "license_note": license_note.strip() or ("Verify external license before commercial distribution." if trust_tier == "external_unverified" else "Official / catalog source"),
             "trust_tier": trust_tier,
+            "originSlug": (origin_slug or os.environ.get("COEDIT_PROJECT_SLUG", "")).strip() or None,
             "status": "pending",
             "created_at_ms": now,
             "updated_at_ms": now,

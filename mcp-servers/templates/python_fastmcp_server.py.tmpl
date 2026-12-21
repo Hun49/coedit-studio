@@ -23,8 +23,8 @@ __UI_SYNC_IMPORTS__
 
 mcp = MCPServer("__SERVER_TITLE__")
 APP_NAME = "__APP_SLUG__"
-APP_TITLE = "__APP_TITLE__"
-APP_EXECUTABLE = "__APP_EXE__"
+APP_TITLE = __APP_TITLE_LITERAL__
+APP_EXECUTABLE = __APP_EXE_LITERAL__
 
 
 def _log(message: str) -> None:
@@ -58,7 +58,7 @@ def _backup_before_write(target: Path) -> str | None:
 
 
 def _run_cli(args: list[str], timeout_sec: float = 30.0) -> dict[str, Any]:
-    """Run __APP_TITLE__ CLI cleanly with shell=False and structured error handling."""
+    """Run __APP_TITLE_TEXT__ CLI cleanly with shell=False and structured error handling."""
     exe = find_executable([APP_EXECUTABLE])
     if not exe:
         return {"ok": False, "error": "executable_not_found", "executable": APP_EXECUTABLE}
@@ -83,7 +83,7 @@ def _run_cli(args: list[str], timeout_sec: float = 30.0) -> dict[str, Any]:
 
 @mcp.tool()
 def healthcheck() -> dict[str, Any]:
-    """Check whether __APP_TITLE__, user consent, and UI lock state are ready."""
+    """Check whether __APP_TITLE_TEXT__, user consent, and UI lock state are ready."""
     exe = find_executable([APP_EXECUTABLE])
     return {
         "ok": True,
@@ -98,7 +98,7 @@ def healthcheck() -> dict[str, Any]:
 
 @mcp.tool()
 def inspect_app_state(target_path: str = "") -> dict[str, Any]:
-    """Read-only inspection of __APP_TITLE__ executable, local files, or config state."""
+    """Read-only inspection of __APP_TITLE_TEXT__ executable, local files, or config state."""
     exe = find_executable([APP_EXECUTABLE])
     info: dict[str, Any] = {
         "ok": True,

@@ -85,6 +85,7 @@ const PC_CONTROL_WRITE_OPS = [
 const CONDITIONAL_WRITE_OPS = [
   "run_blender_script",
   "render_blender_preview",
+  "stage_and_render_preview",
   "stage_product_studio",
   "animate_camera_move",
   "import_asset_and_frame",
@@ -193,7 +194,7 @@ function requiredScopeForOp(opLabel) {
   if (opLabel === "create_or_update_draft") return "draft";
   if (opLabel === "run_extendscript" || opLabel === "photoshop_build_poster" || opLabel === "after_effects_build_comp" || opLabel === "render_after_effects_comp") return "extendscript";
   if (opLabel === "import_and_build_timeline") return "resolve";
-  if (opLabel === "run_blender_script" || opLabel === "render_blender_preview" || opLabel === "stage_product_studio" || opLabel === "animate_camera_move" || opLabel === "import_asset_and_frame" || opLabel === "render_blender_final") return "live-bpy";
+  if (opLabel === "run_blender_script" || opLabel === "render_blender_preview" || opLabel === "stage_and_render_preview" || opLabel === "stage_product_studio" || opLabel === "animate_camera_move" || opLabel === "import_asset_and_frame" || opLabel === "render_blender_final") return "live-bpy";
   if (opLabel === "install_official_bridge") return "bridge";
   if (opLabel === "scaffold_and_register_mcp") return "mcp-factory";
   if (opLabel === "run_app_cli") return "cli";
@@ -220,7 +221,7 @@ function isConditionallyGatedWrite(toolName, args) {
   if (matchesAnyOp(toolName, ["run_blender_script"])) {
     return args?.prefer_live !== false;
   }
-  if (matchesAnyOp(toolName, ["render_blender_preview", "stage_product_studio", "animate_camera_move", "import_asset_and_frame", "render_blender_final"])) {
+  if (matchesAnyOp(toolName, ["render_blender_preview", "stage_and_render_preview", "stage_product_studio", "animate_camera_move", "import_asset_and_frame", "render_blender_final"])) {
     return args?.prefer_live === true;
   }
   if (matchesAnyOp(toolName, ["photoshop_build_poster", "after_effects_build_comp"])) {

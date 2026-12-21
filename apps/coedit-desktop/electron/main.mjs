@@ -20,10 +20,14 @@ if (process.env.COEDIT_USER_DATA) {
   app.setPath("userData", path.resolve(process.env.COEDIT_USER_DATA));
 } else if (hasRedirectedHome()) {
   app.setPath("userData", path.join(process.env.HOME, ".coedit-desktop-data"));
+} else if (!app.isPackaged) {
+  // Isolate unpackaged dev launches (npm run app) from an already-running packaged CoEdit.app
+  app.setPath("userData", path.join(app.getPath("appData"), "coedit-desktop-dev"));
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
+  console.error("[coedit-desktop] Another CoEdit instance is already running for this userData profile; focusing existing window.");
   app.quit();
 }
 
@@ -51,6 +55,9 @@ function ensurePackagedStudioWorkspace(workspaceDir) {
 }
 
 function resolveDefaultWorkspace() {
+  if (process.env.COEDIT_ELECTRON_RUNTIME_TEST === "1" && !process.env.COEDIT_ROOT) {
+    throw new Error("COEDIT_ELECTRON_RUNTIME_TEST=1 requires an isolated COEDIT_ROOT workspace.");
+  }
   if (process.env.COEDIT_ROOT) {
     const resolved = path.resolve(process.env.COEDIT_ROOT);
     mkdirSync(resolved, { recursive: true });
@@ -153,7 +160,16 @@ function createWindow(engine) {
   });
   mainWindow.webContents.on("preload-error", (_ev, preloadPath, err) => {
     consoleErrors.push(`preload-error(${preloadPath}): ${err?.message || err}`);
+    console.error(`[coedit-desktop] Preload error (${preloadPath}):`, err);
   });
+  mainWindow.webContents.on("render-process-gone", (_ev, details) => {
+    console.error("[coedit-desktop] Renderer process exited unexpectedly:", details);
+  });
+  if (process.env.COEDIT_ELECTRON_RUNTIME_TEST !== "1" && process.env.COEDIT_ELECTRON_SMOKE !== "1") {
+    mainWindow.webContents.on("did-fail-load", (_ev, code, desc, url) => {
+      console.error(`[coedit-desktop] Failed to load UI (${code}: ${desc}) at ${url}`);
+    });
+  }
 
   const targetUrl = process.env.COEDIT_UI_URL || `${engine.url}/`;
   mainWindow.loadURL(targetUrl);
@@ -184,11 +200,48 @@ function createWindow(engine) {
               await sleep(120);
             }
 
-            // Topbar CLI selector persistence
+            // Topbar CLI selector + Provider/Model/Effort popover persistence
             const cliSel = document.getElementById("cliDriverSelect");
+            cliSel.value = "agy";
+            cliSel.dispatchEvent(new Event("change", { bubbles: true }));
+            await sleep(160);
+            document.getElementById("engineConfigBtn")?.click();
+            await waitUntil(() => !document.getElementById("engineConfigPop")?.classList.contains("hidden"), 2000);
+            const agyCustomInp = document.getElementById("cliCustomModelInput");
+            agyCustomInp.value = "gemini-4-hydrogen-medium";
+            document.getElementById("applyCustomModelBtn")?.click();
+            await sleep(180);
+            const agyEff = document.getElementById("cliEffortSelect");
+            if (agyEff && !agyEff.disabled) {
+              agyEff.value = "medium";
+              agyEff.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(180);
+            }
+            const agySummary = document.getElementById("engineConfigSummary")?.textContent || "";
+
             cliSel.value = "opencode";
             cliSel.dispatchEvent(new Event("change", { bubbles: true }));
-            await sleep(250);
+            await sleep(220);
+            const ocCustomInp = document.getElementById("cliCustomModelInput");
+            ocCustomInp.value = "opencode-go/kimi-k3.1-pro";
+            document.getElementById("applyCustomModelBtn")?.click();
+            await sleep(180);
+            const ocEff = document.getElementById("cliEffortSelect");
+            if (ocEff && !ocEff.disabled) {
+              ocEff.value = "high";
+              ocEff.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(180);
+            }
+            const ocSummary = document.getElementById("engineConfigSummary")?.textContent || "";
+            document.getElementById("engineConfigBtn")?.click();
+
+            // Topbar speed profile selector persistence
+            const speedSel = document.getElementById("speedProfileSelect");
+            if (speedSel) {
+              speedSel.value = "express";
+              speedSel.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(250);
+            }
 
             // Open Settings
             document.getElementById("openSettingsBtn")?.click();
@@ -291,9 +344,45 @@ function createWindow(engine) {
             document.querySelector('[data-settings-tab="about"]')?.click();
             document.getElementById("settingsTourBtn")?.click();
             const tourReopened = Boolean(document.getElementById("onboardingDialog")?.open);
-            if (tourReopened) document.querySelector('[data-ob="skip-first"]')?.click();
+            let onboardingStepsOk = false;
+            if (tourReopened) {
+              document.querySelector('[data-ob="to-scan"]')?.click();
+              const scanReady = await waitUntil(() => {
+                const txt = document.getElementById("onboardingBody")?.textContent || "";
+                return txt.includes("FFmpeg") && document.querySelector('[data-ob="to-fix"]');
+              }, 6000);
+              document.querySelector('[data-ob="to-fix"]')?.click();
+              await sleep(60);
+              const fixReady = Boolean(document.querySelector('[data-ob="to-trust"]'));
+              document.querySelector('[data-ob="to-trust"]')?.click();
+              await sleep(60);
+              const trustReady = Boolean(document.querySelector('[data-ob="to-tour"]'));
+              onboardingStepsOk = Boolean(scanReady && fixReady && trustReady);
+              document.querySelector('[data-ob="to-tour"]')?.click();
+              await sleep(80);
+              const tourVisible = !document.getElementById("tourOverlay")?.classList.contains("hidden");
+              document.getElementById("tourNextBtn")?.click();
+              await sleep(40);
+              document.getElementById("tourSkipBtn")?.click();
+              await sleep(120);
+              onboardingStepsOk = Boolean(onboardingStepsOk && tourVisible && !document.getElementById("onboardingDialog")?.open);
+            }
+            // Re-apply desired CLI + speed profile cleanly after tour completion
+            const cliSelAfter = document.getElementById("cliDriverSelect");
+            if (cliSelAfter) {
+              cliSelAfter.value = "opencode";
+              cliSelAfter.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(180);
+            }
 
             // Chrome toggles: Thinking + Left/Right panels + Command Palette project search & selection
+            const appEl = document.getElementById("app");
+            document.getElementById("toggleLeftBtn")?.click();
+            const leftToggled = Boolean(appEl?.classList.contains("left-collapsed"));
+            document.getElementById("toggleLeftBtn")?.click();
+            document.getElementById("toggleRightBtn")?.click();
+            const rightToggled = Boolean(appEl?.classList.contains("right-collapsed"));
+            document.getElementById("toggleRightBtn")?.click();
             document.getElementById("thinkingToggleBtn")?.click();
             const thinkingPressed = document.getElementById("thinkingToggleBtn")?.getAttribute("aria-pressed") === "true";
             document.getElementById("searchRowBtn")?.click();
@@ -373,6 +462,9 @@ function createWindow(engine) {
             return {
               settingsOpened,
               cliValue: cliSel.value,
+              agySummary,
+              ocSummary,
+              speedProfileValue: speedSel?.value || "",
               darkThemeApplied,
               glassTurnedOff,
               serverCountAfterOff,
@@ -393,6 +485,9 @@ function createWindow(engine) {
               diagCopiedOk,
               guideOpened,
               tourReopened,
+              onboardingStepsOk,
+              leftToggled,
+              rightToggled,
               thinkingPressed,
               paletteOpened,
               paletteSearchMatched,
@@ -414,6 +509,10 @@ function createWindow(engine) {
         const runtimeOk = Boolean(
           runtime.settingsOpened &&
             runtime.cliValue === "opencode" &&
+            runtime.agySummary.includes("gemini-4-hydrogen-medium") &&
+            runtime.ocSummary.includes("kimi-k3.1-pro") &&
+            runtime.ocSummary.includes("high") &&
+            runtime.speedProfileValue === "express" &&
             runtime.darkThemeApplied &&
             runtime.glassTurnedOff &&
             runtime.serverCountAfterOff &&
@@ -429,10 +528,13 @@ function createWindow(engine) {
             runtime.clearVisible &&
             runtime.geminiClearedOk &&
             runtime.workspacePathText &&
-            runtime.versionText.includes("0.5.0-beta.1") &&
+            runtime.versionText.includes("0.6.0-beta.2") &&
             runtime.diagCopiedOk &&
             runtime.guideOpened &&
             runtime.tourReopened &&
+            runtime.onboardingStepsOk &&
+            runtime.leftToggled &&
+            runtime.rightToggled &&
             runtime.thinkingPressed &&
             runtime.paletteOpened &&
             runtime.paletteSearchMatched &&
@@ -656,8 +758,13 @@ function registerIpcHandlers() {
 
 if (gotSingleInstanceLock) {
   app.on("second-instance", () => {
+    if (!mainWindow && engineInstance && app.isReady()) {
+      createWindow(engineInstance);
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
     }
   });
@@ -696,7 +803,10 @@ app.on("before-quit", async (ev) => {
   if (!shuttingDown && engineInstance) {
     ev.preventDefault();
     shuttingDown = true;
-    await engineInstance.close();
-    app.quit();
+    try {
+      await engineInstance.close();
+    } finally {
+      app.quit();
+    }
   }
 });

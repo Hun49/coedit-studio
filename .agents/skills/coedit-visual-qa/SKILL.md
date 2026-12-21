@@ -10,9 +10,9 @@ Never declare a creative output or UI automation step done based solely on exit 
 ## Mandatory Checks
 
 1. **Videos (`9:16` / `16:9` / `1:1` / `4:5`)**:
-   - Run `inspect_video_qc` first, passing the requested `expected_aspect`. Check `audio_present` before requesting audio-only checks.
+   - Run `inspect_video_qc` first, passing the requested `expected_aspect` — optionally pass `cut_frames_png` / `contact_sheet_png` (and `safe_zone_9x16=true` only for `9:16` renders) in the same call for fast single-pass inspection. Check `audio_present` before requesting audio-only checks.
    - Run `render_audio_waveform_png` only when `audio_present` is true; if false, record that audio QA is not applicable.
-   - Run `extract_cut_frames` and/or `extract_contact_sheet`. Set `safe_zone_9x16=true` only for a 9:16 deliverable.
+   - Or run `extract_cut_frames` / `extract_contact_sheet` directly when inspecting extra timestamps. Set `safe_zone_9x16=true` only for a 9:16 deliverable.
    - Visually inspect generated PNGs with an image-viewing tool available to the agent. If none is available, report that visual review could not be performed; do not claim it passed.
    - Diagnostic generators (`extract_contact_sheet`, `extract_cut_frames`, `render_audio_waveform_png`, `create_storyboard_sheet`, `capture_window_and_diff`) do not satisfy delivery QA on their own; `qa_verified` and `qa_stop_hook` require a passing type-matched check (`inspect_video_qc` for videos, `inspect_image_metrics` for images, or `inspect_audio_qc` for audio-only renders).
 2. **Mid-Way Preview Storyboard**:

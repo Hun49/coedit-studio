@@ -82,8 +82,29 @@ export function parseAgyStreamLine(line) {
   return null;
 }
 
+function extractJsonErrorMessage(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  const err = obj.error;
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err && typeof err === "object") {
+    const msg = err.message || err.data?.message || err.type || err.code;
+    if (typeof msg === "string" && msg.trim()) {
+      const status = err.status || err.statusCode;
+      return status ? `${msg.trim()} (HTTP ${status})` : msg.trim();
+    }
+  }
+  if ((obj.type === "error" || obj.event === "error") && typeof obj.message === "string" && obj.message.trim()) {
+    return obj.message.trim();
+  }
+  return "";
+}
+
 function parseClaudeObject(obj) {
   const convId = obj.session_id || obj.conversation_id || null;
+  if (obj.type === "error") {
+    const errMsg = extractJsonErrorMessage(obj) || "Claude CLI error";
+    return [{ kind: "result", conversationId: convId, status: "ERROR", response: "", error: errMsg }];
+  }
   if (obj.type === "system") {
     return [
       {
@@ -173,6 +194,10 @@ function parseClaudeObject(obj) {
 
 function parseCodexObject(obj) {
   const convId = obj.thread_id || obj.session_id || obj.conversation_id || null;
+  if (obj.type === "error" || obj.event === "error") {
+    const errMsg = extractJsonErrorMessage(obj) || "Codex CLI error";
+    return [{ kind: "result", conversationId: convId, status: "ERROR", response: "", error: errMsg }];
+  }
   if (obj.type === "thread.started" || obj.event === "thread.started") {
     return [{ kind: "init", conversationId: convId, tools: [], permissionMode: null }];
   }
@@ -257,6 +282,18 @@ function parseGenericJsonEvent(obj) {
       },
     ];
   }
+  const errMsg = extractJsonErrorMessage(obj);
+  if (obj.type === "error" || obj.event === "error" || errMsg) {
+    return [
+      {
+        kind: "result",
+        conversationId: convId,
+        status: "ERROR",
+        response: "",
+        error: errMsg || "CLI error",
+      },
+    ];
+  }
   const txt =
     obj?.part?.text ??
     obj?.text_delta ??
@@ -332,13 +369,27 @@ export function parseDriverStreamLine(driver, rawLine) {
 
 export function resolveDriverCommand(
   driver,
-  { coeditRoot, slug, conversationId = null, autoApprove = true, disabledServers = [] }
+  {
+    coeditRoot,
+    slug,
+    conversationId = null,
+    autoApprove = true,
+    disabledServers = [],
+    prunedServers = [],
+    model = "",
+    effort = "",
+  }
 ) {
   const d = String(driver || "agy").toLowerCase();
+  const cleanModel = String(model || "").trim();
+  const cleanEffort = String(effort || "").trim().toLowerCase();
+  const hasExplicitEffort = Boolean(cleanEffort && cleanEffort !== "default" && cleanEffort !== "auto");
+
   const extraEnv = {
     COEDIT_ROOT: coeditRoot,
     COEDIT_PROJECT_SLUG: slug,
     ...(disabledServers.length ? { COEDIT_DISABLED_SERVERS: disabledServers.join(",") } : {}),
+    ...(prunedServers.length ? { COEDIT_PRUNED_SERVERS: prunedServers.join(",") } : {}),
     ...(d === "opencode" && autoApprove ? { OPENCODE_PERMISSION: '{"*":"allow"}' } : {}),
   };
   const env = buildAugmentedEnv(extraEnv, coeditRoot);
@@ -353,6 +404,8 @@ export function resolveDriverCommand(
       "--mode", "auto",
     ];
     if (autoApprove) args.push("--dangerously-skip-permissions");
+    if (cleanModel) args.push("--model", cleanModel);
+    if (hasExplicitEffort) args.push("--effort", cleanEffort);
     if (conversationId) args.push("--conversation", conversationId);
     return { exe, args, env, warmStream: true };
   }
@@ -360,6 +413,10 @@ export function resolveDriverCommand(
   if (d === "opencode") {
     const exe = findBinary(isWin ? ["opencode.exe", "opencode.cmd", "opencode"] : ["opencode"], env) || "opencode";
     const args = ["run", "--format", "json"];
+    if (cleanModel) {
+      const modelSpec = hasExplicitEffort && !cleanModel.includes("#") ? `${cleanModel}#${cleanEffort}` : cleanModel;
+      args.push("-m", modelSpec);
+    }
     if (conversationId) args.push("--session", conversationId);
     return { exe, args, env, warmStream: false };
   }
@@ -368,6 +425,8 @@ export function resolveDriverCommand(
     const exe = findBinary(isWin ? ["claude.exe", "claude.cmd", "claude"] : ["claude"], env) || "claude";
     const args = ["-p", "--output-format", "stream-json", "--verbose"];
     if (autoApprove) args.push("--dangerously-skip-permissions");
+    if (cleanModel) args.push("--model", cleanModel);
+    if (hasExplicitEffort) args.push("--effort", cleanEffort);
     if (conversationId) args.push("--resume", conversationId);
     return { exe, args, env, warmStream: false };
   }
@@ -376,6 +435,8 @@ export function resolveDriverCommand(
     const exe = findBinary(isWin ? ["codex.exe", "codex.cmd", "codex"] : ["codex"], env) || "codex";
     const args = ["exec", "--json"];
     if (autoApprove) args.push("--full-auto");
+    if (cleanModel) args.push("-m", cleanModel);
+    if (hasExplicitEffort) args.push("-c", `model_reasoning_effort="${cleanEffort}"`);
     return { exe, args, env, warmStream: false };
   }
 
@@ -383,6 +444,8 @@ export function resolveDriverCommand(
     const exe = findBinary(isWin ? ["gemini.exe", "gemini.cmd", "gemini"] : ["gemini"], env) || "gemini";
     const args = ["--output-format", "stream-json"];
     if (autoApprove) args.push("--yolo");
+    if (cleanModel) args.push("-m", cleanModel);
+    if (hasExplicitEffort) args.push("--effort", cleanEffort);
     args.push("--prompt");
     return { exe, args, env, warmStream: false };
   }

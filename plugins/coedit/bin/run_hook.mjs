@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = process.env.PLUGIN_ROOT || path.resolve(__dirname, "..");
@@ -19,21 +18,9 @@ if (!existsSync(target)) {
   process.exit(0);
 }
 
-let stdinText = "";
+process.env.COEDIT_ROOT = repoRoot;
 try {
-  stdinText = readFileSync(0, "utf8");
-} catch {
-  stdinText = "";
-}
-
-const res = spawnSync(process.execPath, [target], {
-  cwd: repoRoot,
-  env: { ...process.env, COEDIT_ROOT: repoRoot },
-  input: stdinText,
-  encoding: "utf8",
-  windowsHide: true,
-});
-
-if (res.stdout) process.stdout.write(res.stdout);
-if (res.stderr) process.stderr.write(res.stderr);
-process.exit(res.status ?? 0);
+  process.chdir(repoRoot);
+} catch {}
+process.argv = [process.argv[0], target, ...process.argv.slice(3)];
+await import(pathToFileURL(target).href);

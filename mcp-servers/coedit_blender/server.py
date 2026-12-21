@@ -12,7 +12,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from common.consent_store import get_or_create_blender_bridge_token, has_user_consent, inspect_user_consent
-from common.platform_paths import find_blender_paths, get_coedit_root
+from common.platform_paths import find_blender_paths, find_executable, get_coedit_root
 
 mcp = MCPServer("coedit-blender")
 
@@ -402,17 +402,70 @@ def animate_camera_move(
     return res
 
 
-@mcp.tool()
-def import_asset_and_frame(
+def _blender_engine_snippet(engine: str = "eevee", samples: int = 12) -> str:
+    """Version-safe Blender 3.6–4.x render engine, GPU acceleration & denoiser setup."""
+    eng = str(engine or "eevee").strip().lower()
+    if eng == "cycles":
+        return f"""
+scene = bpy.context.scene
+try:
+    scene.render.engine = 'CYCLES'
+except Exception:
+    pass
+if hasattr(scene, 'cycles'):
+    scene.cycles.samples = {int(samples)}
+    if hasattr(scene.cycles, 'use_denoising'):
+        scene.cycles.use_denoising = True
+    try:
+        prefs = bpy.context.preferences.addons['cycles'].preferences
+        for dev_type in ('METAL', 'OPTIX', 'CUDA', 'HIP', 'ONEAPI'):
+            try:
+                prefs.compute_device_type = dev_type
+                prefs.get_devices()
+                if any(d.type == dev_type for d in getattr(prefs, 'devices', [])):
+                    for d in prefs.devices:
+                        d.use = True
+                    scene.cycles.device = 'GPU'
+                    break
+            except Exception:
+                continue
+    except Exception:
+        pass
+"""
+    if eng == "eevee":
+        return f"""
+scene = bpy.context.scene
+for _eng in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE', 'CYCLES'):
+    try:
+        scene.render.engine = _eng
+        break
+    except Exception:
+        continue
+if hasattr(scene, 'eevee') and hasattr(scene.eevee, 'taa_render_samples'):
+    scene.eevee.taa_render_samples = {int(samples)}
+if scene.render.engine == 'CYCLES' and hasattr(scene, 'cycles'):
+    scene.cycles.samples = {int(samples)}
+    if hasattr(scene.cycles, 'use_denoising'):
+        scene.cycles.use_denoising = True
+"""
+    return f"""
+scene = bpy.context.scene
+if hasattr(scene, 'eevee') and hasattr(scene.eevee, 'taa_render_samples'):
+    scene.eevee.taa_render_samples = {int(samples)}
+if hasattr(scene, 'cycles'):
+    scene.cycles.samples = {int(samples)}
+"""
+
+
+def build_asset_import_code(
     asset_path: str,
-    blend_file: str = "",
     target_size: float = 2.0,
     save_blend_path: str = "",
-) -> dict[str, Any]:
-    """Import .glb/.gltf/.obj/.fbx/.stl, normalize scale & ground contact, and frame with CoEdit_CameraTarget."""
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Generate Blender Python to import .glb/.gltf/.obj/.fbx/.stl, scale & ground-frame cleanly."""
     src = Path(asset_path).resolve()
     if not src.exists():
-        return {"ok": False, "error": "asset_not_found", "path": asset_path}
+        return None, {"ok": False, "error": "asset_not_found", "path": asset_path}
 
     ext = src.suffix.lower()
     if ext in (".glb", ".gltf"):
@@ -424,19 +477,7 @@ def import_asset_and_frame(
     elif ext == ".stl":
         imp = f"bpy.ops.wm.stl_import(filepath={json.dumps(str(src))})"
     else:
-        return {"ok": False, "error": "unsupported_3d_format", "extension": ext}
-
-    if not blend_file and _live_bridge_scope_ok("bridge"):
-        live_res = _send_live({
-            "action": "import_asset_and_frame",
-            "params": {
-                "asset_path": str(src),
-                "target_size": target_size,
-                "save_blend_path": save_blend_path,
-            },
-        })
-        if live_res is not None:
-            return {"mode": "live_bridge", **live_res}
+        return None, {"ok": False, "error": "unsupported_3d_format", "extension": ext}
 
     save_line = f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(save_blend_path)})" if save_blend_path else ""
     code = f"""
@@ -472,6 +513,34 @@ if imported:
         target.location = (0.0, 0.0, (max_co.z - min_co.z) * scale_f * 0.5)
 {save_line}
 """
+    return code, None
+
+
+@mcp.tool()
+def import_asset_and_frame(
+    asset_path: str,
+    blend_file: str = "",
+    target_size: float = 2.0,
+    save_blend_path: str = "",
+) -> dict[str, Any]:
+    """Import .glb/.gltf/.obj/.fbx/.stl, normalize scale & ground contact, and frame with CoEdit_CameraTarget."""
+    src = Path(asset_path).resolve()
+    code, err = build_asset_import_code(asset_path, target_size=target_size, save_blend_path=save_blend_path)
+    if err or code is None:
+        return err or {"ok": False, "error": "invalid_asset"}
+
+    if not blend_file and _live_bridge_scope_ok("bridge"):
+        live_res = _send_live({
+            "action": "import_asset_and_frame",
+            "params": {
+                "asset_path": str(src),
+                "target_size": target_size,
+                "save_blend_path": save_blend_path,
+            },
+        })
+        if live_res is not None:
+            return {"mode": "live_bridge", **live_res}
+
     return run_blender_script(code, blend_file=blend_file, prefer_live=False)
 
 
@@ -480,12 +549,13 @@ def render_blender_preview(
     output_png: str,
     bpy_setup_code: str = "",
     blend_file: str = "",
-    width: int = 720,
-    height: int = 1280,
-    samples: int = 16,
+    width: int = 540,
+    height: int = 960,
+    samples: int = 12,
+    engine: str = "eevee",
     prefer_live: bool = False,
 ) -> dict[str, Any]:
-    """Render a fast low-sample Blender preview PNG for mid-way user check & Vision QA."""
+    """Render a fast low-sample EEVEE Blender preview PNG for mid-way user check & Vision QA."""
     if width <= 0 or height <= 0 or samples <= 0:
         return {"ok": False, "error": "invalid_render_settings", "width": width, "height": height, "samples": samples}
     out = Path(output_png).resolve()
@@ -503,27 +573,163 @@ def render_blender_preview(
             exists = out.is_file() and out.stat().st_size > 0
             return {"mode": "live_bridge", **live_res, "output_png": str(out), "exists": exists, "ok": bool(live_res.get("ok")) and exists}
 
+    engine_code = _blender_engine_snippet(engine=engine, samples=samples)
     render_snippet = f"""
 import bpy
 {bpy_setup_code}
+{engine_code}
 scene = bpy.context.scene
 scene.render.resolution_x = {int(width)}
 scene.render.resolution_y = {int(height)}
 scene.render.resolution_percentage = 100
 scene.render.image_settings.file_format = 'PNG'
 scene.render.filepath = {json.dumps(str(out))}
-if hasattr(scene, 'eevee') and hasattr(scene.eevee, 'taa_render_samples'):
-    scene.eevee.taa_render_samples = {int(samples)}
-if hasattr(scene, 'cycles'):
-    scene.cycles.samples = {int(samples)}
 bpy.ops.render.render(write_still=True)
 """
     res = run_blender_script(render_snippet, blend_file=blend_file, prefer_live=prefer_live)
     exists = out.is_file() and out.stat().st_size > 0
     res["output_png"] = str(out)
+    res["engine"] = engine
     res["exists"] = exists
     res["ok"] = bool(res.get("ok")) and exists
     return res
+
+
+@mcp.tool()
+def stage_and_render_preview(
+    output_png: str,
+    mood: str = "dark-luxury",
+    asset_path: str = "",
+    target_size: float = 2.0,
+    move_type: str = "",
+    duration_sec: float = 4.0,
+    lens_mm: float = 50.0,
+    camera_distance: float = 4.2,
+    width: int = 540,
+    height: int = 960,
+    samples: int = 12,
+    engine: str = "eevee",
+    save_blend_path: str = "",
+    prefer_live: bool = False,
+) -> dict[str, Any]:
+    """Stage studio lighting, optional 3D asset import, camera animation, save .blend, and render EEVEE preview in ONE Blender launch."""
+    if width <= 0 or height <= 0 or samples <= 0:
+        return {"ok": False, "error": "invalid_render_settings", "width": width, "height": height, "samples": samples}
+    chunks = [build_studio_scene_code(mood=mood, lens_mm=lens_mm, camera_distance=camera_distance, save_blend_path="")]
+    if asset_path:
+        imp_code, err = build_asset_import_code(asset_path, target_size=target_size, save_blend_path="")
+        if err or imp_code is None:
+            return err or {"ok": False, "error": "invalid_asset"}
+        chunks.append(imp_code)
+    if move_type:
+        chunks.append(
+            build_camera_move_code(
+                move_type=move_type,
+                duration_sec=duration_sec,
+                radius=camera_distance,
+                save_blend_path="",
+            )
+        )
+    if save_blend_path:
+        Path(save_blend_path).parent.mkdir(parents=True, exist_ok=True)
+        chunks.append(f"bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(Path(save_blend_path).resolve()))})")
+
+    fused_setup = "\n".join(chunks)
+    res = render_blender_preview(
+        output_png=output_png,
+        bpy_setup_code=fused_setup,
+        width=width,
+        height=height,
+        samples=samples,
+        engine=engine,
+        prefer_live=prefer_live,
+    )
+    res["mood"] = mood
+    if save_blend_path:
+        res["save_blend_path"] = str(Path(save_blend_path).resolve())
+    return res
+
+
+def _animation_output_settings(out: Path) -> tuple[str | None, dict[str, Any] | None]:
+    """Map requested animation container to a Blender FFmpeg output configuration."""
+    ext = out.suffix.lower()
+    if ext == ".mp4":
+        return "MPEG4", None
+    if ext == ".mov":
+        return "QUICKTIME", None
+    if ext == ".mkv":
+        return "MATROSKA", None
+    return None, {
+        "ok": False,
+        "error": "unsupported_animation_format",
+        "extension": ext,
+        "supported": [".mp4", ".mov", ".mkv"],
+    }
+
+
+def _verify_animation_artifact(out: Path) -> tuple[bool, dict[str, Any]]:
+    """Verify an animation exists/non-zero and, when ffprobe is available, has a real video stream."""
+    try:
+        size = out.stat().st_size if out.is_file() else 0
+    except OSError:
+        size = 0
+    if size <= 0:
+        return False, {
+            "exists": False,
+            "error": "animation_output_missing",
+            "message": f"Blender did not produce a non-empty animation at {out}.",
+        }
+    ffprobe = find_executable(["ffprobe.exe", "ffprobe"] if __import__("sys").platform == "win32" else ["ffprobe"])
+    if not ffprobe:
+        return True, {"exists": True, "size_bytes": size, "probe": "size_fallback"}
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=codec_name,width,height,duration:format=duration,size",
+                "-of", "json", str(out),
+            ],
+            capture_output=True, text=True, timeout=30,
+        )
+        if proc.returncode != 0:
+            return False, {
+                "exists": True,
+                "size_bytes": size,
+                "error": "animation_verification_failed",
+                "message": (proc.stderr or "ffprobe failed").strip()[:400],
+            }
+        info = json.loads(proc.stdout or "{}")
+        streams = info.get("streams") or []
+        if not streams:
+            return False, {
+                "exists": True,
+                "size_bytes": size,
+                "error": "animation_no_video_stream",
+                "message": "Rendered animation has no decodable video stream.",
+            }
+        raw_dur = (info.get("format") or {}).get("duration") or streams[0].get("duration") or 0
+        duration = float(raw_dur or 0)
+        if duration <= 0:
+            return False, {
+                "exists": True,
+                "size_bytes": size,
+                "error": "animation_duration_invalid",
+                "message": f"Rendered animation reports invalid duration {raw_dur!r}.",
+            }
+        return True, {
+            "exists": True,
+            "size_bytes": size,
+            "duration_sec": round(duration, 3),
+            "video_codec": streams[0].get("codec_name"),
+            "probe": "ffprobe",
+        }
+    except Exception as exc:
+        return False, {
+            "exists": True,
+            "size_bytes": size,
+            "error": "animation_verification_failed",
+            "message": str(exc),
+        }
 
 
 @mcp.tool()
@@ -535,9 +741,10 @@ def render_blender_final(
     height: int = 1920,
     samples: int = 64,
     animation: bool = False,
+    engine: str = "cycles",
     prefer_live: bool = False,
 ) -> dict[str, Any]:
-    """Render final high-quality Blender still image or animation frames/MP4."""
+    """Render final high-quality Blender still image or animation MP4/MOV/MKV with GPU + denoiser setup."""
     if width <= 0 or height <= 0 or samples <= 0:
         return {"ok": False, "error": "invalid_render_settings", "width": width, "height": height, "samples": samples}
     out = Path(output_path).resolve()
@@ -556,21 +763,53 @@ def render_blender_final(
             exists = out.is_file() and out.stat().st_size > 0
             return {"mode": "live_bridge", **live_res, "output_png": str(out), "exists": exists, "ok": bool(live_res.get("ok")) and exists}
 
+    anim_format = None
+    if animation:
+        anim_format, anim_err = _animation_output_settings(out)
+        if anim_err:
+            return anim_err
+
+    engine_code = _blender_engine_snippet(engine=engine, samples=samples)
+    if animation:
+        output_setup = f"""
+scene.render.image_settings.file_format = 'FFMPEG'
+scene.render.ffmpeg.format = {json.dumps(anim_format)}
+scene.render.ffmpeg.codec = 'H264'
+scene.render.ffmpeg.constant_rate_factor = 'MEDIUM'
+scene.render.ffmpeg.ffmpeg_preset = 'GOOD'
+scene.render.use_file_extension = False
+scene.render.filepath = {json.dumps(str(out))}
+bpy.ops.render.render(animation=True)
+"""
+    else:
+        output_setup = f"""
+scene.render.image_settings.file_format = 'PNG'
+scene.render.use_file_extension = False
+scene.render.filepath = {json.dumps(str(out))}
+bpy.ops.render.render(animation=False, write_still=True)
+"""
     render_snippet = f"""
 import bpy
 {bpy_setup_code}
+{engine_code}
 scene = bpy.context.scene
 scene.render.resolution_x = {int(width)}
 scene.render.resolution_y = {int(height)}
 scene.render.resolution_percentage = 100
-scene.render.filepath = {json.dumps(str(out))}
-if hasattr(scene, 'cycles'):
-    scene.cycles.samples = {int(samples)}
-bpy.ops.render.render(animation={anim_flag}, write_still=True)
+{output_setup}
 """
     res = run_blender_script(render_snippet, blend_file=blend_file, prefer_live=False)
     res["output_path"] = str(out)
-    if not animation:
+    res["engine"] = engine
+    res["animation"] = bool(animation)
+    if animation:
+        verified, artifact = _verify_animation_artifact(out)
+        res.update(artifact)
+        res["exists"] = bool(artifact.get("exists"))
+        res["ok"] = bool(res.get("ok")) and verified
+        if not verified and not res.get("error"):
+            res["error"] = artifact.get("error") or "animation_output_missing"
+    else:
         exists = out.is_file() and out.stat().st_size > 0
         res["exists"] = exists
         res["ok"] = bool(res.get("ok")) and exists

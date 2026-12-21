@@ -30,7 +30,13 @@ function requiredCheckForPath(filePath) {
 function resolveScopedProjectSlug(root, payload) {
   if (payload?.verifyAllProjects === true) return "";
   const explicit = String(
-    payload?.projectSlug || payload?.project_slug || payload?.slug || process.env.COEDIT_PROJECT_SLUG || ""
+    payload?.projectSlug ||
+      payload?.project_slug ||
+      payload?.activeProjectSlug ||
+      payload?.active_project_slug ||
+      payload?.slug ||
+      process.env.COEDIT_PROJECT_SLUG ||
+      ""
   ).trim();
   if (explicit && !explicit.startsWith(".") && !explicit.includes("/") && !explicit.includes("\\")) {
     return explicit;

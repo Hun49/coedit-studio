@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = process.env.PLUGIN_ROOT || path.resolve(__dirname, "..");
@@ -14,10 +13,9 @@ if (!existsSync(target)) {
   process.exit(1);
 }
 
-const res = spawnSync(process.execPath, [target, ...process.argv.slice(2)], {
-  cwd: repoRoot,
-  env: { ...process.env, COEDIT_ROOT: repoRoot },
-  stdio: "inherit",
-  windowsHide: true,
-});
-process.exit(res.status ?? 1);
+process.env.COEDIT_ROOT = repoRoot;
+try {
+  process.chdir(repoRoot);
+} catch {}
+process.argv = [process.argv[0], target, ...process.argv.slice(2)];
+await import(pathToFileURL(target).href);

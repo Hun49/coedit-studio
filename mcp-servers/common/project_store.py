@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .consent_store import _with_named_mutex, clear_project_qa_state, sha256_hex
-from .platform_paths import get_coedit_root, safe_project_dir
+from .platform_paths import get_coedit_root, safe_project_dir, safe_project_slug
 
 
 def _project_json_path(slug: str) -> Path:
@@ -21,7 +21,7 @@ def _project_json_path(slug: str) -> Path:
 
 
 def _load(path: Path, default: dict[str, Any]) -> dict[str, Any]:
-    if not path.exists():
+    if path.is_symlink() or not path.exists():
         return dict(default)
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
@@ -34,6 +34,18 @@ def _save(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}.tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     tmp.replace(path)
+
+
+def _save_text(path: Path, text: str) -> None:
+    if path.is_symlink():
+        path.unlink(missing_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _project_mutex_name(slug: str) -> str:
+    return f"proj_{safe_project_slug(slug)}.mutex"
 
 
 def _pid_alive(pid: int) -> bool:
@@ -119,7 +131,7 @@ def init_project(slug: str, user_prompt: str = "") -> dict[str, Any]:
         _save(pjson, state)
         return _snapshot_project(proj_dir, state)
 
-    return _with_named_mutex(f"proj_{safe_project_dir(slug).name}.mutex", _op)
+    return _with_named_mutex(_project_mutex_name(slug), _op)
 
 
 def save_brief(
@@ -174,12 +186,14 @@ def save_brief(
         _save(pjson, state)
         return _snapshot_project(proj_dir, state)
 
-    return _with_named_mutex(f"proj_{safe_project_dir(slug).name}.mutex", _op)
+    return _with_named_mutex(_project_mutex_name(slug), _op)
 
 
 def _validate_project_artifacts(proj_dir: Path, artifact_paths: list[str] | None) -> tuple[list[Path], dict[str, Any] | None]:
     if not artifact_paths:
         return [], {"ok": False, "error": "artifact_paths_required"}
+    if proj_dir.is_symlink():
+        return [], {"ok": False, "error": "unsafe_project_symlink"}
     proj_resolved = proj_dir.resolve()
     resolved_list: list[Path] = []
     for raw in artifact_paths:
@@ -187,7 +201,15 @@ def _validate_project_artifacts(proj_dir: Path, artifact_paths: list[str] | None
         if not raw_str:
             return [], {"ok": False, "error": "empty_artifact_path"}
         p = Path(raw_str)
-        candidate = (p if p.is_absolute() else (proj_resolved / p)).resolve()
+        lexical = p if p.is_absolute() else (proj_resolved / p)
+        if lexical.is_symlink():
+            return [], {
+                "ok": False,
+                "error": "artifact_symlink_rejected",
+                "path": raw_str,
+                "message": f"Artifact path '{raw_str}' must not be a symbolic link.",
+            }
+        candidate = lexical.resolve()
         if not candidate.is_relative_to(proj_resolved):
             return [], {
                 "ok": False,
@@ -307,14 +329,14 @@ def update_checkpoint(
             state["qa_verified"] = approved
             state["phase"] = "delivered" if approved else "qa_pending"
             qa_md = proj_dir / "qa-report.md"
-            qa_md.write_text(
+            _save_text(
+                qa_md,
                 f"# CoEdit QA Report ({proj_dir.name})\n\n"
                 f"- **Verified**: {approved}\n"
                 f"- **Approval Source**: {ctx['source'] if cp in {'brief_approved', 'midway_preview'} else 'qa_evidence_verified'}\n"
                 f"- **Artifacts**: {', '.join(target_outputs)}\n"
                 f"- **Verified At (ms)**: {now}\n"
                 f"- **Notes**: {notes}\n",
-                encoding="utf-8",
             )
 
         if cp in {"brief_approved", "midway_preview"}:
@@ -331,7 +353,7 @@ def update_checkpoint(
         _save(pjson, state)
         return _snapshot_project(proj_dir, state)
 
-    return _with_named_mutex(f"proj_{safe_project_dir(slug).name}.mutex", _op)
+    return _with_named_mutex(_project_mutex_name(slug), _op)
 
 
 def reset_project_for_revision(
@@ -368,13 +390,29 @@ def reset_project_for_revision(
                 dest_bucket = archive_dir / bucket
                 if dest_bucket.exists():
                     dest_bucket = proj_dir / "archive" / f"v{cur_rev}_{now}" / bucket
+                if dest_bucket.is_symlink():
+                    raise ValueError("unsafe_archive_symlink")
                 dest_bucket.mkdir(parents=True, exist_ok=True)
+                if dest_bucket.resolve() != proj_dir.resolve() / "archive" / dest_bucket.parent.name / bucket and not dest_bucket.resolve().is_relative_to(proj_dir.resolve() / "archive"):
+                    raise ValueError("archive_outside_project")
                 for item in entries:
                     target = dest_bucket / item.name
+                    if item.is_symlink():
+                        item.unlink(missing_ok=True)
+                        removed_count += 1
+                        continue
+                    if not item.resolve().is_relative_to(proj_dir.resolve()):
+                        raise ValueError("unsafe_project_entry")
                     shutil.move(str(item), str(target))
                     archived_rel.append(str(target.relative_to(proj_dir)))
             else:
                 for item in entries:
+                    if item.is_symlink():
+                        item.unlink(missing_ok=True)
+                        removed_count += 1
+                        continue
+                    if not item.resolve().is_relative_to(proj_dir.resolve()):
+                        raise ValueError("unsafe_project_entry")
                     if item.is_dir():
                         shutil.rmtree(item, ignore_errors=True)
                     else:
@@ -419,7 +457,7 @@ def reset_project_for_revision(
         snap["archived_files"] = archived_rel
         return snap
 
-    return _with_named_mutex(f"proj_{safe_project_dir(slug).name}.mutex", _op)
+    return _with_named_mutex(_project_mutex_name(slug), _op)
 
 
 def _snapshot_project(proj_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
@@ -427,7 +465,7 @@ def _snapshot_project(proj_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
         d = proj_dir / sub
         if not d.exists():
             return []
-        return sorted(str(f) for f in d.iterdir() if f.is_file() and not f.name.startswith("."))
+        return sorted(str(f) for f in d.iterdir() if f.is_file() and not f.is_symlink() and not f.name.startswith("."))
 
     return {
         "project_dir": str(proj_dir),
@@ -453,11 +491,27 @@ def list_projects() -> dict[str, Any]:
     if not projects_root.exists():
         return {"ok": True, "projects": [], "count": 0}
     items: list[dict[str, Any]] = []
+    try:
+        real_projects = projects_root.resolve()
+    except OSError:
+        return {"ok": False, "error": "unsafe_projects_root", "projects": [], "count": 0}
     for entry in projects_root.iterdir():
-        if not entry.is_dir() or entry.name.startswith("."):
+        if entry.is_symlink() or not entry.is_dir() or entry.name.startswith("."):
+            continue
+        try:
+            if not entry.resolve().is_relative_to(real_projects):
+                continue
+        except OSError:
             continue
         pjson = entry / "project.json"
         state = _load(pjson, {"slug": entry.name, "phase": "intake", "updated_at_ms": 0})
+        outputs_dir = entry / "outputs"
+        outputs_count = 0
+        if outputs_dir.is_dir() and not outputs_dir.is_symlink():
+            outputs_count = len([
+                f for f in outputs_dir.iterdir()
+                if f.is_file() and not f.is_symlink() and not f.name.startswith(".")
+            ])
         items.append({
             "slug": str(state.get("slug") or entry.name),
             "phase": str(state.get("phase") or "intake"),
@@ -468,10 +522,7 @@ def list_projects() -> dict[str, Any]:
             "approval_sources": state.get("approval_sources") or {},
             "updated_at_ms": int(state.get("updated_at_ms") or 0),
             "project_dir": str(entry),
-            "outputs_count": len([
-                f for f in (entry / "outputs").iterdir()
-                if f.is_file() and not f.name.startswith(".")
-            ]) if (entry / "outputs").exists() else 0,
+            "outputs_count": outputs_count,
         })
     items.sort(key=lambda item: item["updated_at_ms"], reverse=True)
     return {"ok": True, "projects": items, "count": len(items)}

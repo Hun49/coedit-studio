@@ -12,13 +12,17 @@ const ENGINE_BUNDLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 function readEngineVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(ENGINE_BUNDLE_ROOT, "services", "coedit-engine", "package.json"), "utf8"));
-    return String(pkg?.version || "0.6.0-beta.2");
+    return String(pkg?.version || "0.7.0-beta.1");
   } catch {
-    return "0.6.0-beta.2";
+    return "0.7.0-beta.1";
   }
 }
 const ENGINE_VERSION = readEngineVersion();
 import { AgentOrchestrator } from "./agentOrchestrator.mjs";
+import { applyDirectPlanEdits, planWithBrain } from "./brain/brainService.mjs";
+import { runFastLaneRecipe } from "./brain/fastLane.mjs";
+import { buildIntakeQuestions, buildIntakeState } from "./brain/intakeRouter.mjs";
+import { buildRevisionDeltaPacket, compileExecutionPacket } from "./brain/packetCompiler.mjs";
 import { discoverCliModels } from "./cliCatalog.mjs";
 import {
   invalidateDiscoveryCache,
@@ -49,6 +53,7 @@ import {
   pipeFileResponse,
   streamProjectMedia,
   syncProjectMediaCounters,
+  updateProjectJsonLocked,
   updateProjectTitle,
   writeJsonAtomic,
 } from "./projectStore.mjs";
@@ -629,6 +634,15 @@ export async function createCoeditEngine({
           }
           nextSpeedProfile = sp;
         }
+        let nextBrainMode;
+        if (body.brainMode !== undefined) {
+          const bm = String(body.brainMode || "").trim().toLowerCase();
+          if (!["auto", "gemini", "rules", "cli_planner"].includes(bm)) {
+            sendJson(res, 400, { ok: false, error: "invalid_brain_mode", expected: ["auto", "gemini", "rules", "cli_planner"] });
+            return;
+          }
+          nextBrainMode = bm;
+        }
         let cliSettingsPatch = null;
         if (body.cliSettings !== undefined) {
           if (!body.cliSettings || typeof body.cliSettings !== "object" || Array.isArray(body.cliSettings)) {
@@ -670,6 +684,7 @@ export async function createCoeditEngine({
               ...(curProfile && typeof curProfile === "object" ? curProfile : {}),
               ...(typeof body.cliAgent === "string" && body.cliAgent.trim() ? { cliAgent: body.cliAgent.trim() } : {}),
               ...(nextSpeedProfile ? { speedProfile: nextSpeedProfile } : {}),
+              ...(nextBrainMode ? { brainMode: nextBrainMode } : {}),
               ...(mergedCliSettings ? { cliSettings: mergedCliSettings } : {}),
               ...(typeof body.autoApproveCliPermissions === "boolean"
                 ? { autoApproveCliPermissions: body.autoApproveCliPermissions }
@@ -1239,6 +1254,200 @@ export async function createCoeditEngine({
             orchestrator.sendChatMessage({ slug, prompt: remakePrompt, mode: "steer" });
           }
           sendJson(res, pyRes.error ? 400 : 200, pyRes);
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "intake") {
+          const detail = await getProjectDetail(activeRoot, slug);
+          if (!detail) {
+            sendJson(res, 404, { ok: false, error: "project_not_found" });
+            return;
+          }
+          const projDir = resolveInside(path.join(activeRoot, "projects"), slug);
+          const body = await readJsonBody(req);
+          const profile = readCoeditStateFiles(activeRoot).profile || {};
+          const inv = await runDeviceDiscovery(activeRoot, { force: false, cache: discoveryCache, pythonBridge }).catch(() => ({ apps: [] }));
+          const intake = buildIntakeState({
+            coeditRoot: activeRoot,
+            slug,
+            prompt: body.prompt || detail.state?.user_prompt || "",
+            detail,
+            answersOverride: body.answers && typeof body.answers === "object" ? body.answers : null,
+            notes: body.notes || "",
+            speedProfile: profile.speedProfile === "express" ? "express" : "guided",
+            availableApps: inv.apps || [],
+          });
+          await writeJsonAtomic(path.join(projDir, "intake.json"), intake);
+          invalidateProjectCache(activeRoot, slug);
+          broadcast("project.updated", { slug, area: "intake" });
+          sendJson(res, 200, { ok: true, intake, questions: buildIntakeQuestions(intake) });
+          return;
+        }
+
+        if (subRoute === "plan" && (req.method === "POST" || req.method === "PATCH")) {
+          const detail = await getProjectDetail(activeRoot, slug);
+          if (!detail) {
+            sendJson(res, 404, { ok: false, error: "project_not_found" });
+            return;
+          }
+          const projDir = resolveInside(path.join(activeRoot, "projects"), slug);
+          const body = await readJsonBody(req);
+          if (req.method === "PATCH") {
+            const existing = detail.plan || readJsonSafe(path.join(projDir, "plan.json"), null);
+            if (!existing) {
+              sendJson(res, 404, { ok: false, error: "plan_not_found" });
+              return;
+            }
+            const edited = applyDirectPlanEdits(existing, body);
+            await writeJsonAtomic(path.join(projDir, "plan.json"), edited);
+            invalidateProjectCache(activeRoot, slug);
+            broadcast("project.updated", { slug, area: "plan" });
+            sendJson(res, 200, { ok: true, plan: edited });
+            return;
+          }
+          const profile = readCoeditStateFiles(activeRoot).profile || {};
+          const intake =
+            detail.intake ||
+            buildIntakeState({
+              coeditRoot: activeRoot,
+              slug,
+              prompt: detail.state?.user_prompt || "",
+              detail,
+              speedProfile: profile.speedProfile === "express" ? "express" : "guided",
+            });
+          const plan = await planWithBrain({
+            coeditRoot: activeRoot,
+            intake,
+            instruction: String(body.instruction || "").trim(),
+            currentPlan: detail.plan || null,
+            brainMode: String(body.brainMode || profile.brainMode || "auto"),
+          });
+          await writeJsonAtomic(path.join(projDir, "intake.json"), intake);
+          await writeJsonAtomic(path.join(projDir, "plan.json"), plan);
+          invalidateProjectCache(activeRoot, slug);
+          broadcast("project.updated", { slug, area: "plan" });
+          sendJson(res, 200, { ok: true, intake, plan });
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "packet") {
+          const detail = await getProjectDetail(activeRoot, slug);
+          if (!detail) {
+            sendJson(res, 404, { ok: false, error: "project_not_found" });
+            return;
+          }
+          const projDir = resolveInside(path.join(activeRoot, "projects"), slug);
+          const body = await readJsonBody(req);
+          const prevPacket = detail.executionPacket || readJsonSafe(path.join(projDir, "execution_packet.json"), null);
+          const packet = body.deltaNote && prevPacket
+            ? buildRevisionDeltaPacket(prevPacket, { reason: body.deltaNote, edits: body.edits || null })
+            : compileExecutionPacket({
+                coeditRoot: activeRoot,
+                bundleRoot: ENGINE_BUNDLE_ROOT,
+                slug,
+                intake: detail.intake,
+                plan: detail.plan,
+                revision: Number(detail.state?.revision || 1),
+                previousPacket: prevPacket,
+                deltaNote: String(body.deltaNote || ""),
+              });
+          await writeJsonAtomic(path.join(projDir, "execution_packet.json"), packet);
+          invalidateProjectCache(activeRoot, slug);
+          broadcast("project.updated", { slug, area: "packet" });
+          sendJson(res, 200, { ok: true, packet });
+          return;
+        }
+
+        if (req.method === "POST" && subRoute === "execute") {
+          const detail = await getProjectDetail(activeRoot, slug);
+          if (!detail) {
+            sendJson(res, 404, { ok: false, error: "project_not_found" });
+            return;
+          }
+          const projDir = resolveInside(path.join(activeRoot, "projects"), slug);
+          const body = await readJsonBody(req);
+          const profile = readCoeditStateFiles(activeRoot).profile || {};
+          const intake =
+            detail.intake ||
+            buildIntakeState({
+              coeditRoot: activeRoot,
+              slug,
+              prompt: detail.state?.user_prompt || "",
+              detail,
+              speedProfile: profile.speedProfile === "express" ? "express" : "guided",
+            });
+          const plan =
+            detail.plan ||
+            (await planWithBrain({
+              coeditRoot: activeRoot,
+              intake,
+              brainMode: "rules",
+            }));
+          const prevPacket = detail.executionPacket || readJsonSafe(path.join(projDir, "execution_packet.json"), null);
+          const packet = body.deltaNote && prevPacket
+            ? buildRevisionDeltaPacket(prevPacket, { reason: body.deltaNote })
+            : compileExecutionPacket({
+                coeditRoot: activeRoot,
+                bundleRoot: ENGINE_BUNDLE_ROOT,
+                slug,
+                intake,
+                plan,
+                revision: Number(detail.state?.revision || 1),
+                previousPacket: prevPacket,
+                deltaNote: String(body.deltaNote || ""),
+              });
+          await writeJsonAtomic(path.join(projDir, "execution_packet.json"), packet);
+          const skillCount = (packet.skills || []).length;
+          const driverUsed = String(body.driver || profile.cliAgent || "agy").trim();
+
+          if (packet.route === "direct" || packet.route === "guided_direct") {
+            const fastRes = await runFastLaneRecipe({
+              coeditRoot: activeRoot,
+              slug,
+              packet,
+              pythonBridge,
+              quality: body.quality === "preview" ? "preview" : "final",
+            });
+            if (fastRes.ok) {
+              await syncProjectMediaCounters(activeRoot, slug).catch(() => null);
+              await updateProjectJsonLocked(activeRoot, slug, (st) => ({
+                ...(st || {}),
+                phase: fastRes.qa?.passed ? "delivered" : "qa_pending",
+                qa_verified: Boolean(fastRes.qa?.passed),
+                execution_badge: {
+                  mode: packet.route,
+                  label: `${packet.route === "direct" ? "Direct" : "Guided"} · ${skillCount} skill${skillCount === 1 ? "" : "s"}`,
+                  driver: "coedit",
+                  skillCount,
+                },
+                updated_at_ms: Date.now(),
+              })).catch(() => {});
+              invalidateProjectCache(activeRoot, slug);
+              const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
+              broadcast("project.updated", { slug, area: "outputs", ...(summary ? { summary } : {}) });
+              sendJson(res, 200, { ok: true, mode: "direct", packet, result: fastRes });
+              return;
+            }
+          }
+
+          // Complex task or fast-lane fallback -> single compact handoff to user's CLI agent
+          const badge = {
+            mode: "cli_agent",
+            label: `via ${driverUsed} · packet · ${skillCount} skill${skillCount === 1 ? "" : "s"}`,
+            driver: driverUsed,
+            skillCount,
+          };
+          const chatRes = await orchestrator.sendChatMessage({
+            slug,
+            prompt: String(body.deltaNote || "Execute the locked execution_packet.json cleanly."),
+            driver: body.driver || "",
+            model: body.model || "",
+            effort: body.effort || "",
+            mode: body.deltaNote ? "steer" : "queue",
+          });
+          invalidateProjectCache(activeRoot, slug);
+          broadcast("project.updated", { slug, executionBadge: badge });
+          sendJson(res, chatRes.ok ? 200 : 400, { ok: chatRes.ok, mode: "cli_agent", badge, packet, chat: chatRes });
           return;
         }
 

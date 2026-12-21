@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildCompactExecutionPrompt } from "./brain/packetCompiler.mjs";
 import { parseAgyStreamLine, parseDriverStreamLine, resolveDriverCommand } from "./cliDrivers.mjs";
 import { buildAugmentedEnv, findBinary } from "./envPath.mjs";
 import { appendProjectMessage, getProjectDetail, getProjectTurnContext, updateProjectJsonLocked } from "./projectStore.mjs";
@@ -190,6 +191,22 @@ export class AgentOrchestrator {
         "User adjustment:",
         userPrompt,
       ].join("\n");
+    }
+    // If CoEdit Brain already compiled & locked an execution packet, send the compact execution handoff
+    // to dramatically reduce redundant Q&A and full-repo skill discovery tokens.
+    const packetPath = path.join(this.coeditRoot, "projects", slug, "execution_packet.json");
+    if (isFirstTurnInSession && existsSync(packetPath)) {
+      try {
+        const packet = JSON.parse(readFileSync(packetPath, "utf8"));
+        if (packet && packet.version === 1 && packet.slug === slug) {
+          const compact = buildCompactExecutionPrompt(packet, { slug });
+          return [
+            compact,
+            ...(disabledNote ? [disabledNote] : []),
+            ...(userPrompt ? ["", "Additional user note:", userPrompt] : []),
+          ].join("\n");
+        }
+      } catch {}
     }
     const inputsList = detail?.inputs?.map((f) => f.relPath) || [];
     const header = [

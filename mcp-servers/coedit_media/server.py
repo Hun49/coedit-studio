@@ -1056,30 +1056,90 @@ def create_thumbnail_or_poster(
     img = Image.alpha_composite(img, overlay).convert("RGB")
     draw = ImageDraw.Draw(img)
 
-    font_size = max(36, int(min(width, height) * 0.095))
-    sub_size = max(22, int(font_size * 0.48))
-    title_font = _pick_font(font_size)
-    sub_font = _pick_font(sub_size)
+    def _fit_wrapped(text: str, start_size: int, min_size: int, max_width: int, max_lines: int) -> tuple[Any, list[str], int]:
+        words = text.split()
+        if not words:
+            f = _pick_font(start_size)
+            return f, [], start_size
+        size = start_size
+        while size >= min_size:
+            font = _pick_font(size)
+            lines: list[str] = []
+            cur = words[0]
+            fits = True
+            for w in words[1:]:
+                cand = f"{cur} {w}"
+                if draw.textbbox((0, 0), cand, font=font)[2] <= max_width:
+                    cur = cand
+                else:
+                    lines.append(cur)
+                    cur = w
+                    if draw.textbbox((0, 0), cur, font=font)[2] > max_width:
+                        fits = False
+                        break
+            lines.append(cur)
+            if fits and len(lines) <= max_lines:
+                return font, lines, size
+            size -= 4
+        font = _pick_font(min_size)
+        # Hard fallback wrap at min_size
+        lines = []
+        cur = words[0]
+        for w in words[1:]:
+            cand = f"{cur} {w}"
+            if draw.textbbox((0, 0), cand, font=font)[2] <= max_width:
+                cur = cand
+            else:
+                lines.append(cur)
+                cur = w
+        lines.append(cur)
+        return font, lines[:max_lines], min_size
+
+    max_text_w = max(200, width - 120)
+    base_title_size = max(40, int(min(width, height) * 0.095))
+    base_sub_size = max(22, int(base_title_size * 0.48))
+    title_block_bottom = int(height * 0.62)
 
     if title_text:
-        bbox = draw.textbbox((0, 0), title_text, font=title_font)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        tx = (width - tw) // 2
-        ty = int(height * 0.62) - th // 2
-        bar_w = min(width - 80, max(160, tw + 40))
+        title_font, title_lines, t_size = _fit_wrapped(title_text, base_title_size, 28, max_text_w, 3)
+        line_h = int(t_size * 1.18)
+        total_h = line_h * len(title_lines)
+        start_y = max(40, int(height * 0.56) - total_h // 2)
+        max_line_w = max((draw.textbbox((0, 0), ln, font=title_font)[2] for ln in title_lines), default=160)
+        bar_w = min(max_text_w, max(160, max_line_w + 40))
         draw.rounded_rectangle(
-            [(width - bar_w) // 2, ty - 20, (width + bar_w) // 2, ty - 10],
+            [(width - bar_w) // 2, start_y - 24, (width + bar_w) // 2, start_y - 14],
             radius=5,
             fill=accent_color,
         )
-        draw.text((tx, ty), title_text, font=title_font, fill="#FFFFFF", stroke_width=3, stroke_fill="#000000")
+        for idx, ln in enumerate(title_lines):
+            bb = draw.textbbox((0, 0), ln, font=title_font)
+            tw = bb[2] - bb[0]
+            draw.text(
+                ((width - tw) // 2, start_y + idx * line_h),
+                ln,
+                font=title_font,
+                fill="#FFFFFF",
+                stroke_width=3,
+                stroke_fill="#000000",
+            )
+        title_block_bottom = start_y + total_h
 
     if subtitle_text:
-        sb = draw.textbbox((0, 0), subtitle_text, font=sub_font)
-        sw = sb[2] - sb[0]
-        sx = (width - sw) // 2
-        sy = int(height * 0.78)
-        draw.text((sx, sy), subtitle_text, font=sub_font, fill="#E2E8F0", stroke_width=2, stroke_fill="#000000")
+        sub_font, sub_lines, s_size = _fit_wrapped(subtitle_text, base_sub_size, 18, max_text_w, 2)
+        s_line_h = int(s_size * 1.25)
+        sy = min(height - s_line_h * len(sub_lines) - 36, max(int(height * 0.72), title_block_bottom + 24))
+        for idx, ln in enumerate(sub_lines):
+            sb = draw.textbbox((0, 0), ln, font=sub_font)
+            sw = sb[2] - sb[0]
+            draw.text(
+                ((width - sw) // 2, sy + idx * s_line_h),
+                ln,
+                font=sub_font,
+                fill="#E2E8F0",
+                stroke_width=2,
+                stroke_fill="#000000",
+            )
 
     img.save(str(out), format="PNG")
     if not out.is_file() or out.stat().st_size <= 0:

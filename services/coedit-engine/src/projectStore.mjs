@@ -554,10 +554,13 @@ export async function getProjectDetail(coeditRoot, slug) {
 
   const pjsonPath = safeFsPath(projDir, "project.json");
   const briefPath = safeFsPath(projDir, "brief.json");
+  const intakePath = safeFsPath(projDir, "intake.json");
+  const planPath = safeFsPath(projDir, "plan.json");
+  const packetPath = safeFsPath(projDir, "execution_packet.json");
   const messagesPath = safeFsPath(projDir, "messages.json");
   const qaReportPath = safeFsPath(projDir, "qa-report.md");
   if (!pjsonPath || !messagesPath) return null;
-  const [state, brief, messagesDoc, qaReport, inputs, working, preview, outputs] = await Promise.all([
+  const [state, brief, intake, plan, executionPacket, messagesDoc, qaReport, inputs, working, preview, outputs] = await Promise.all([
     readJsonFileAsync(pjsonPath, {
       slug,
       title: slug,
@@ -565,6 +568,9 @@ export async function getProjectDetail(coeditRoot, slug) {
       history: [],
     }),
     briefPath ? readJsonFileAsync(briefPath, null) : Promise.resolve(null),
+    intakePath ? readJsonFileAsync(intakePath, null) : Promise.resolve(null),
+    planPath ? readJsonFileAsync(planPath, null) : Promise.resolve(null),
+    packetPath ? readJsonFileAsync(packetPath, null) : Promise.resolve(null),
     readJsonFileAsync(messagesPath, { slug, messages: [] }),
     qaReportPath ? readFile(qaReportPath, "utf8").catch(() => "") : Promise.resolve(""),
     listBucketFilesAsync(projDir, "inputs"),
@@ -579,6 +585,9 @@ export async function getProjectDetail(coeditRoot, slug) {
     projectDir: projDir,
     state,
     brief,
+    intake,
+    plan,
+    executionPacket,
     qaReport,
     messages: Array.isArray(messagesDoc.messages) ? messagesDoc.messages : [],
     files: {

@@ -225,6 +225,35 @@ export class CoEditClient {
     });
   }
 
+  runIntake(slug, { prompt = "", answers = null, notes = "" } = {}) {
+    return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/intake`, {
+      prompt,
+      answers,
+      notes,
+    });
+  }
+
+  generatePlan(slug, { instruction = "", brainMode = "" } = {}) {
+    return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/plan`, {
+      instruction,
+      brainMode,
+    });
+  }
+
+  editPlan(slug, edits) {
+    return this._request("PATCH", `/api/projects/${encodeURIComponent(slug)}/plan`, edits);
+  }
+
+  executePacket(slug, { quality = "final", driver = "", model = "", effort = "", deltaNote = "" } = {}) {
+    return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/execute`, {
+      quality,
+      driver,
+      model,
+      effort,
+      deltaNote,
+    });
+  }
+
   runShell(slug, command) {
     return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/shell`, { command });
   }

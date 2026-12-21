@@ -113,6 +113,7 @@
             <button id="toggleLeftBtn" class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar (⌘B)"></button>
             <h1 id="activeProjectTitle" class="project-title"></h1>
             <span id="activePhaseChip" class="phase-chip hidden"></span>
+            <span id="executionBadge" class="exec-badge hidden"></span>
           </div>
           <div class="topbar-right">
             <button id="thinkingToggleBtn" class="btn btn-ghost btn-sm thinking-toggle" aria-pressed="false" title="Show thinking (⌘O)">
@@ -237,20 +238,6 @@
             <div class="composer-controls">
               <div class="composer-left">
                 <button id="attachBtn" class="icon-btn" aria-label="Attach files" title="Attach clips, images, audio, or 3D assets"></button>
-                <details id="consoleDrawer" class="console-drawer">
-                  <summary title="Console & project shell"><span class="ico" id="consoleIco" aria-hidden="true"></span><span>Shell</span></summary>
-                  <div class="console-pop glass" role="group" aria-label="Project shell">
-                    <div class="console-head">
-                      <span class="eyebrow">PROJECT SHELL</span>
-                      <span class="console-cwd">runs inside the active project folder</span>
-                    </div>
-                    <pre id="consoleLog" class="console-log"></pre>
-                    <div class="console-input-row">
-                      <input id="consoleCmdInput" type="text" placeholder="Run a shell command…" aria-label="Shell command" />
-                      <button id="consoleRunBtn" class="btn btn-secondary btn-sm">Run</button>
-                    </div>
-                  </div>
-                </details>
               </div>
               <div class="composer-right">
                 <button id="midModeToggle" type="button" class="btn btn-ghost btn-sm hidden" title="Choose whether sending while working interrupts immediately or queues next">Steer now</button>
@@ -462,6 +449,19 @@
               </div>
               <div class="settings-card">
                 <div class="settings-label-row">
+                  <span class="settings-label">CoEdit Brain</span>
+                  <span class="consent-status on" id="brainModeBadge">AUTO</span>
+                </div>
+                <select id="brainModeSelect" class="driver-select" style="width:100%;max-width:100%" aria-label="CoEdit Brain mode">
+                  <option value="auto">Auto — Gemini Flash if key set, else local rules</option>
+                  <option value="gemini">Gemini Flash — uses your AI Studio key</option>
+                  <option value="rules">Built-in rules — 0 tokens, fully local</option>
+                  <option value="cli_planner">One-shot CLI planner — active CLI agent</option>
+                </select>
+                <div class="settings-hint">Handles intake questions, planning, scripting, and skill routing so your CLI agent only executes the finished packet.</div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-label-row">
                   <span class="settings-label">Gemini API key</span>
                   <span class="consent-status off" id="geminiKeyBadge">NOT SET</span>
                 </div>
@@ -477,7 +477,7 @@
                   <button type="button" id="saveGeminiKeyBtn" class="btn btn-secondary btn-sm">Save</button>
                   <button type="button" id="clearGeminiKeyBtn" class="btn btn-ghost btn-sm hidden">Clear</button>
                 </div>
-                <div class="settings-hint">Used for NanoBanana images, Veo/Omni video &amp; TTS. Saved locally in .coedit/secrets.env.</div>
+                <div class="settings-hint">Used for CoEdit Brain, NanoBanana images, Veo/Omni video &amp; TTS. Saved locally in .coedit/secrets.env. Free AI Studio keys are great for personal edits — avoid sending client or NDA text on a free tier.</div>
               </div>
               <div class="settings-card">
                 <div class="settings-label-row">

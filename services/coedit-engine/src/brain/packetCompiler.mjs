@@ -1,0 +1,177 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+const MAX_SNIPPET_CHARS = 700;
+const MAX_SKILLS = 3;
+
+function extractSkillSnippet(skillId, roots = []) {
+  for (const root of roots) {
+    if (!root) continue;
+    const candidates = [
+      path.join(root, ".agents", "skills", skillId, "SKILL.md"),
+      path.join(root, "skills", skillId, "SKILL.md"),
+    ];
+    for (const p of candidates) {
+      if (!existsSync(p)) continue;
+      try {
+        const raw = readFileSync(p, "utf8");
+        const withoutFrontmatter = raw.replace(/^---[\s\S]*?---\s*/, "").trim();
+        const lines = withoutFrontmatter
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith("```"));
+        const summaryLines = [];
+        let size = 0;
+        for (const line of lines) {
+          if (summaryLines.length >= 10 || size + line.length > MAX_SNIPPET_CHARS) break;
+          summaryLines.push(line);
+          size += line.length + 1;
+        }
+        return summaryLines.join("\n").slice(0, MAX_SNIPPET_CHARS);
+      } catch {
+        continue;
+      }
+    }
+  }
+  return "";
+}
+
+export function compileExecutionPacket({
+  coeditRoot = "",
+  bundleRoot = "",
+  slug = "",
+  intake = null,
+  plan = null,
+  revision = 1,
+  previousPacket = null,
+  deltaNote = "",
+} = {}) {
+  const roots = [coeditRoot, bundleRoot].filter(Boolean);
+  const skillsList = Array.isArray(intake?.skills) ? intake.skills.slice(0, MAX_SKILLS) : ["coedit-visual-qa"];
+  const curatedSkills = skillsList.map((id) => ({
+    id,
+    rules: extractSkillSnippet(id, roots),
+  }));
+
+  const isStill = Number(intake?.answers?.lengthSec || 0) === 0 || intake?.workflowId === "thumbnail_poster";
+  const outputPath = isStill
+    ? `projects/${slug}/outputs/${slug}-final.png`
+    : `projects/${slug}/outputs/${slug}-final.mp4`;
+  const previewPath = isStill
+    ? `projects/${slug}/preview/${slug}-preview.png`
+    : `projects/${slug}/preview/${slug}-preview.mp4`;
+
+  const qaChecks = isStill
+    ? [{ tool: "inspect_image_metrics", target: outputPath }]
+    : [
+        {
+          tool: "inspect_video_qc",
+          target: outputPath,
+          expected_aspect: intake?.answers?.aspect || "9:16",
+        },
+      ];
+
+  const steps = Array.isArray(plan?.steps) && plan.steps.length
+    ? plan.steps
+    : [
+        { id: "prep", title: "Confirm inputs & brief", status: "done" },
+        { id: "preview", title: `Render fast preview to ${previewPath}`, status: "pending" },
+        { id: "final", title: `Render final output to ${outputPath}`, status: "pending" },
+        { id: "qa", title: "Run CoEdit Vision QA", status: "pending" },
+      ];
+
+  const packet = {
+    version: 1,
+    slug,
+    revision: Math.max(1, Number(revision || previousPacket?.revision || 1)),
+    route: plan?.route || intake?.routeHint || "cli_agent",
+    brainSource: plan?.brainSource || "rules",
+    workflowId: intake?.workflowId || plan?.workflowId || "short_form_default",
+    brief: {
+      title: plan?.title || intake?.prompt?.slice(0, 60) || slug,
+      hook: plan?.hook || "",
+      summary: plan?.summary || intake?.prompt || "",
+      platform: intake?.answers?.platform || "tiktok",
+      aspect: intake?.answers?.aspect || "9:16",
+      mood: intake?.answers?.mood || "clean",
+      lengthSec: Number(intake?.answers?.lengthSec ?? 20),
+      audioMode: intake?.answers?.audioMode || "keep",
+      speedProfile: intake?.answers?.speedProfile || "guided",
+      notes: intake?.notes || "",
+    },
+    script: Array.isArray(plan?.script) ? plan.script : [],
+    inputs: (intake?.media || []).map((m) => ({
+      relPath: m.relPath,
+      kind: m.kind,
+      durationSec: m.durationSec || 0,
+      width: m.width || 0,
+      height: m.height || 0,
+      hasAudio: Boolean(m.hasAudio),
+    })),
+    skills: curatedSkills,
+    tools: Array.isArray(intake?.tools) ? intake.tools : [],
+    recipe: plan?.recipe || intake?.recipe || null,
+    steps,
+    targets: { previewPath, outputPath },
+    qaChecks,
+    delta: deltaNote ? { note: String(deltaNote).trim(), previousRevision: Number(previousPacket?.revision || 1) } : null,
+    compiledAtMs: Date.now(),
+  };
+  return packet;
+}
+
+export function buildRevisionDeltaPacket(previousPacket, { reason = "", edits = null } = {}) {
+  if (!previousPacket || typeof previousPacket !== "object") return null;
+  const nextScript = Array.isArray(edits?.script) ? edits.script : previousPacket.script;
+  return {
+    ...previousPacket,
+    revision: Number(previousPacket.revision || 1) + 1,
+    script: nextScript,
+    brief: {
+      ...(previousPacket.brief || {}),
+      ...(edits?.brief && typeof edits.brief === "object" ? edits.brief : {}),
+    },
+    delta: {
+      note: String(reason || "Apply user-requested revision cleanly.").trim(),
+      previousRevision: Number(previousPacket.revision || 1),
+      updatedFields: edits && typeof edits === "object" ? Object.keys(edits) : ["feedback"],
+    },
+    compiledAtMs: Date.now(),
+  };
+}
+
+export function buildCompactExecutionPrompt(packet, { slug = "" } = {}) {
+  if (!packet) return "";
+  const skillNames = (packet.skills || []).map((s) => s.id).filter(Boolean);
+  const rulesBlock = (packet.skills || [])
+    .filter((s) => s.rules)
+    .map((s) => `[${s.id}]\n${s.rules}`)
+    .join("\n\n");
+  const lines = [
+    `[CoEdit Execution Packet v${packet.version} · rev v${packet.revision}]`,
+    `Project: projects/${slug || packet.slug}/`,
+    `Route: ${packet.route} | Workflow: ${packet.workflowId} | Skills (${skillNames.length}): ${skillNames.join(", ") || "none"}`,
+    `Packet file: projects/${slug || packet.slug}/execution_packet.json`,
+    "",
+    packet.delta
+      ? `REVISION DELTA ONLY (from v${packet.delta.previousRevision}): ${packet.delta.note}\nDo NOT re-run intake or re-plan unchanged steps.`
+      : "EXECUTE ONLY — Intake, brief, and planning are already approved. Do NOT ask redundant Q&A or scan unrelated skills.",
+    "",
+    `Target: ${packet.brief?.platform} (${packet.brief?.aspect}), mood=${packet.brief?.mood}, length=${packet.brief?.lengthSec}s, audio=${packet.brief?.audioMode}, speed=${packet.brief?.speedProfile}`,
+    packet.brief?.hook ? `Hook: ${packet.brief.hook}` : "",
+    packet.brief?.summary ? `Plan: ${packet.brief.summary}` : "",
+    packet.inputs?.length
+      ? `Inputs: ${packet.inputs.map((i) => `${i.relPath} (${i.kind}${i.durationSec ? `, ${i.durationSec.toFixed(1)}s` : ""}${i.width ? `, ${i.width}x${i.height}` : ""})`).join("; ")}`
+      : "Inputs: (none)",
+    packet.script?.length
+      ? `Script / Beats:\n${packet.script.map((b, i) => `${i + 1}. ${typeof b === "string" ? b : b.text || b.title || JSON.stringify(b)}`).join("\n")}`
+      : "",
+    `Outputs: preview -> ${packet.targets?.previewPath || ""} | final -> ${packet.targets?.outputPath || ""}`,
+    packet.qaChecks?.length
+      ? `QA: ${packet.qaChecks.map((q) => `${q.tool}(${q.target})`).join(", ")}`
+      : "",
+    packet.tools?.length ? `Preferred tools: ${packet.tools.join(", ")}` : "",
+    rulesBlock ? `\nCurated Skill Rules:\n${rulesBlock}` : "",
+  ].filter(Boolean);
+  return lines.join("\n");
+}

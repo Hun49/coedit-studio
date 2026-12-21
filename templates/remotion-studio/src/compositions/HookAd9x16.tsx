@@ -1,13 +1,13 @@
 import React from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 
-export interface CaptionCue {
+export type CaptionCue = {
   text: string;
   startSec: number;
   endSec: number;
-}
+};
 
-export interface HookAdProps {
+export type HookAdProps = {
   headline: string;
   subheadline: string;
   badgeText: string;
@@ -15,7 +15,7 @@ export interface HookAdProps {
   bgColor: string;
   accentColor: string;
   captions: CaptionCue[];
-}
+};
 
 export const HookAd9x16: React.FC<HookAdProps> = ({
   headline,

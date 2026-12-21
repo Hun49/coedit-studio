@@ -329,8 +329,19 @@ function createWindow(engine) {
             const qaRendered = Boolean(document.getElementById("qaLogList") && document.getElementById("qaCountMeta"));
             const qaCountText = document.getElementById("qaCountMeta")?.textContent || "0";
 
-            // 6. AI & runtimes tab (Gemini key save + clear)
+            // 6. AI & runtimes tab (Brain selector + Gemini key save + clear)
             document.querySelector('[data-settings-tab="ai"]')?.click();
+            const brainSel = document.getElementById("brainModeSelect");
+            let brainModeOk = false;
+            if (brainSel) {
+              brainSel.value = "rules";
+              brainSel.dispatchEvent(new Event("change", { bubbles: true }));
+              const rulesApplied = Boolean(await waitUntil(() => document.getElementById("brainModeBadge")?.textContent === "RULES", 4000));
+              brainSel.value = "auto";
+              brainSel.dispatchEvent(new Event("change", { bubbles: true }));
+              const autoApplied = Boolean(await waitUntil(() => document.getElementById("brainModeBadge")?.textContent === "AUTO", 4000));
+              brainModeOk = Boolean(rulesApplied && autoApplied);
+            }
             const geminiInp = document.getElementById("geminiKeyInput");
             geminiInp.value = "AIzaRuntimeVerifyKey9999";
             document.getElementById("saveGeminiKeyBtn")?.click();
@@ -459,22 +470,33 @@ function createWindow(engine) {
             const externalOpenBlocked = !(await window.coeditDesktop?.openPath?.("/etc/passwd"));
             const externalRevealBlocked = !(await window.coeditDesktop?.revealInFolder?.("/etc/passwd"));
             const terminalBtnRemoved = !document.getElementById("openTerminalBtn");
-            const shellDrawerKept = Boolean(document.getElementById("consoleDrawer"));
+            const shellDrawerRemoved = !document.getElementById("consoleDrawer");
 
-            // Verify live WebSocket push event delivery in sandboxed Electron renderer
-            document.getElementById("projectList")?.querySelector("[data-slug]")?.click();
-            await sleep(120);
-            const drawer = document.getElementById("consoleDrawer");
-            if (drawer) drawer.open = true;
-            const cmdInp = document.getElementById("consoleCmdInput");
-            if (cmdInp) {
-              cmdInp.value = "echo ws_ok_runtime";
-              document.getElementById("consoleRunBtn")?.click();
+            // Verify CoEdit Brain v1 + Direct Fast-Lane + live WebSocket project updates in Electron
+            const prevCount = document.querySelectorAll("#projectList [data-slug]").length;
+            const pInp = document.getElementById("promptInput");
+            const sBtn = document.getElementById("sendBtn");
+            let brainDirectDelivered = false;
+            let wsProjectAdded = false;
+            if (pInp && sBtn) {
+              pInp.value = "Design a clean YouTube thumbnail";
+              pInp.dispatchEvent(new Event("input", { bubbles: true }));
+              await sleep(40);
+              sBtn.click();
+              const execBtn = await waitUntil(() => document.querySelector('[data-plan-execute="1"]'), 6000);
+              wsProjectAdded = Boolean(
+                await waitUntil(() => document.querySelectorAll("#projectList [data-slug]").length > prevCount, 5000)
+              );
+              if (execBtn) {
+                execBtn.click();
+                brainDirectDelivered = Boolean(
+                  await waitUntil(() => {
+                    const card = document.querySelector('[data-stage-key="delivery"]');
+                    return Boolean(card && card.textContent.includes("PASS") && card.textContent.includes("DELIVERED"));
+                  }, 12000)
+                );
+              }
             }
-            const consoleWsStreamOk = Boolean(
-              await waitUntil(() => (document.getElementById("consoleLog")?.textContent || "").includes("ws_ok_runtime"), 5000)
-            );
-            if (drawer) drawer.open = false;
 
             return {
               settingsOpened,
@@ -493,6 +515,7 @@ function createWindow(engine) {
               filteredHasStickman: filteredSkillText.includes("coedit-stickman-studio"),
               qaRendered,
               qaCountText,
+              brainModeOk,
               geminiSetOk,
               clearVisible,
               geminiClearedOk,
@@ -518,8 +541,9 @@ function createWindow(engine) {
               externalOpenBlocked,
               externalRevealBlocked,
               terminalBtnRemoved,
-              shellDrawerKept,
-              consoleWsStreamOk,
+              shellDrawerRemoved,
+              wsProjectAdded,
+              brainDirectDelivered,
             };
           })()`
         );
@@ -541,11 +565,12 @@ function createWindow(engine) {
             runtime.filteredHasStickman &&
             runtime.qaRendered &&
             Number(runtime.qaCountText) >= 1 &&
+            runtime.brainModeOk &&
             runtime.geminiSetOk &&
             runtime.clearVisible &&
             runtime.geminiClearedOk &&
             runtime.workspacePathText &&
-            runtime.versionText.includes("0.6.0-beta.2") &&
+            runtime.versionText.includes("0.7.0-beta.1") &&
             runtime.diagCopiedOk &&
             runtime.guideOpened &&
             runtime.tourReopened &&
@@ -567,8 +592,9 @@ function createWindow(engine) {
             runtime.externalOpenBlocked &&
             runtime.externalRevealBlocked &&
             runtime.terminalBtnRemoved &&
-            runtime.shellDrawerKept &&
-            runtime.consoleWsStreamOk &&
+            runtime.shellDrawerRemoved &&
+            runtime.wsProjectAdded &&
+            runtime.brainDirectDelivered &&
             consoleErrors.length === 0
         );
         console.log(JSON.stringify({ runtimeOk, runtime, consoleErrors }));

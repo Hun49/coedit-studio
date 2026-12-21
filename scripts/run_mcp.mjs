@@ -98,7 +98,7 @@ function runDisabledMcpStub(shortName) {
         result: {
           protocolVersion: msg.params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: `coedit-${shortName}-disabled`, version: "0.6.0-beta.2" },
+          serverInfo: { name: `coedit-${shortName}-disabled`, version: "0.7.0-beta.1" },
         },
       });
     } else if (method === "tools/list") {

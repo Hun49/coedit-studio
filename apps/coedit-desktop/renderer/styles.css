@@ -941,21 +941,55 @@ svg.ico,
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 6px;
+  flex: 0 0 auto;
 }
 .topbar-left {
-  gap: 10px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  gap: 8px;
 }
 .project-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 22px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.topbar-left .phase-chip,
+.topbar-left .exec-badge {
+  flex-shrink: 0;
+}
+@media (max-width: 1440px) {
+  .topbar {
+    gap: 6px;
+    padding: 0 8px 0 10px;
+  }
+  .topbar-left {
+    gap: 6px;
+  }
+  .topbar-right {
+    gap: 4px;
+  }
+  .topbar .hide-narrow,
+  .topbar .thinking-toggle .kbd {
+    display: none;
+  }
+  .topbar .driver-select {
+    max-width: 80px;
+    padding-left: 6px;
+    padding-right: 18px;
+  }
+  .topbar .engine-config-btn {
+    max-width: 108px;
+    padding: 0 8px;
+  }
 }
 .engine-config-wrap {
   position: relative;
@@ -3863,6 +3897,97 @@ button.app-row:hover {
 .settings-status-dismiss:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
+}
+/* CoEdit Brain v1: minimal execution badge + intake & plan cards */
+.exec-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.exec-badge.is-direct {
+  border-color: color-mix(in srgb, var(--green-fg) 35%, var(--border-subtle));
+  color: var(--green-fg);
+}
+.intake-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.intake-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+.intake-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.intake-chip {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.intake-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.intake-chip.active {
+  background: var(--text-primary);
+  color: var(--bg-base);
+  border-color: var(--text-primary);
+}
+.plan-script-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.plan-edit-area {
+  width: 100%;
+  min-height: 104px;
+  resize: vertical;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  font-family: inherit;
+}
+.plan-tweak-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.plan-tweak-row input {
+  flex: 1;
+  min-width: 0;
+}
+.brain-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
 }
 .settings-pane {
   display: flex;

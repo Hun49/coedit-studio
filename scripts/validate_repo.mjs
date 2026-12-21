@@ -114,11 +114,15 @@ function main() {
   const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
   const expectedVer = String(rootPkg.version || "").trim();
   const versionManifests = [
+    "package-lock.json",
     "plugins/coedit/plugin.json",
     "services/coedit-engine/package.json",
+    "services/coedit-engine/package-lock.json",
     "packages/coedit-client/package.json",
     "apps/coedit-desktop/package.json",
+    "apps/coedit-desktop/package-lock.json",
     "templates/remotion-studio/package.json",
+    "templates/remotion-studio/package-lock.json",
   ];
   for (const rel of versionManifests) {
     const full = path.join(repoRoot, rel);

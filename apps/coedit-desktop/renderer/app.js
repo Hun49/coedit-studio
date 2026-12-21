@@ -70,6 +70,8 @@ const state = {
   },
   toolStartTimes: new Map(),
   errorNotice: "",
+  intakeDraftAnswers: {},
+  planEditOpen: false,
   dragDepth: 0,
   themeChoice: localStorage.getItem("coedit_theme") || "system",
   glassOn: localStorage.getItem("coedit_glass") !== "off",
@@ -391,6 +393,14 @@ async function refreshTooling() {
       const speedSel = $("speedProfileSelect");
       if (speedSel) {
         speedSel.value = state.tooling?.profile?.speedProfile === "express" ? "express" : "guided";
+      }
+      const brainSel = $("brainModeSelect");
+      const brainBadge = $("brainModeBadge");
+      const bm = String(state.tooling?.profile?.brainMode || "auto").toLowerCase();
+      if (brainSel) brainSel.value = ["auto", "gemini", "rules", "cli_planner"].includes(bm) ? bm : "auto";
+      if (brainBadge) {
+        brainBadge.textContent = bm === "gemini" ? "GEMINI" : bm === "rules" ? "RULES" : bm === "cli_planner" ? "CLI" : "AUTO";
+        brainBadge.className = `consent-status ${bm === "rules" ? "off" : "on"}`;
       }
       renderEngineConfig();
       const wp = state.tooling?.coeditRoot || state.tooling?.profile?.coeditRoot;
@@ -1112,10 +1122,10 @@ function renderSessionSidebar(proj) {
   badge.textContent = info.label;
   badge.style.color = `var(--${info.tone}-fg)`;
 
-  const briefApproved = Boolean(proj.state?.brief_approved);
-  const previewApproved = Boolean(proj.state?.midway_preview_approved);
   const delivered = phase === "delivered";
   const inLate = ["final_render", "qa_pending", "delivered"].includes(phase);
+  const briefApproved = Boolean(proj.state?.brief_approved) || Boolean(proj.executionPacket) || delivered;
+  const previewApproved = Boolean(proj.state?.midway_preview_approved);
 
   const steps = [
     { label: "Brief", done: briefApproved, current: phase === "intake" || phase === "brief_pending", gate: phase === "brief_pending" },
@@ -1353,6 +1363,154 @@ function scheduleLiveRender() {
   }
 }
 
+function renderExecutionBadge(proj) {
+  const badgeEl = $("executionBadge");
+  if (!badgeEl) return;
+  if (!proj) {
+    badgeEl.classList.add("hidden");
+    badgeEl.textContent = "";
+    return;
+  }
+  const stored = proj.state?.execution_badge;
+  const pkt = proj.executionPacket;
+  let label = "";
+  let isDirect = false;
+  if (stored?.label) {
+    label = stored.label;
+    isDirect = stored.mode === "direct" || stored.mode === "guided_direct";
+  } else if (pkt) {
+    const cnt = Array.isArray(pkt.skills) ? pkt.skills.length : 0;
+    const suffix = `${cnt} skill${cnt === 1 ? "" : "s"}`;
+    if (pkt.route === "direct" || pkt.route === "guided_direct") {
+      label = `${pkt.route === "direct" ? "Direct" : "Guided"} · ${suffix}`;
+      isDirect = true;
+    } else {
+      const driver = $("cliDriverSelect")?.value || "agy";
+      label = `via ${driver} · packet · ${suffix}`;
+    }
+  }
+  if (!label) {
+    badgeEl.classList.add("hidden");
+    badgeEl.textContent = "";
+    return;
+  }
+  badgeEl.textContent = label;
+  badgeEl.className = `exec-badge${isDirect ? " is-direct" : ""}`;
+}
+
+function intakeCardHtml(proj) {
+  const intake = proj.intake;
+  if (!intake || intake.confirmed) return "";
+  const answers = { ...(intake.answers || {}), ...(state.intakeDraftAnswers || {}) };
+  const opts = intake.chipOptions || {};
+  const fields = Array.isArray(intake.missingFields) && intake.missingFields.length
+    ? intake.missingFields
+    : ["platform", "mood", "lengthSec", "audioMode"];
+  const labels = {
+    platform: "Where is this going?",
+    mood: "What vibe?",
+    lengthSec: "How long?",
+    audioMode: "Audio style?",
+    speedProfile: "Speed?",
+  };
+  const rows = fields
+    .filter((f) => Array.isArray(opts[f]))
+    .map((f) => {
+      const cur = answers[f];
+      const chips = opts[f]
+        .map((o) => {
+          const active = String(cur) === String(o.value);
+          return `<button type="button" class="intake-chip${active ? " active" : ""}" data-intake-chip="${esc(f)}" data-intake-val="${esc(String(o.value))}">${esc(o.label)}</button>`;
+        })
+        .join("");
+      return `<div><div class="intake-field-label">${esc(labels[f] || f)}</div><div class="intake-chip-row">${chips}</div></div>`;
+    })
+    .join("");
+  const routeNote =
+    intake.routeHint === "direct"
+      ? "Direct fast-lane ready — 0 CLI agent tokens."
+      : intake.routeHint === "guided_direct"
+      ? "CoEdit can handle this directly once confirmed."
+      : `Will compile a tight packet (${(intake.skills || []).length} skill${(intake.skills || []).length === 1 ? "" : "s"}).`;
+  return `<section class="gate-card" role="region" aria-label="Quick project setup">
+    <div class="gate-head">
+      <span class="gate-eyebrow">${icon("sparkle", 14)} QUICK INTAKE</span>
+      <span class="gate-ts">0 CLI tokens</span>
+    </div>
+    <h3 class="gate-title">Lock a few quick choices.</h3>
+    <p class="gate-sub">Pre-filled from your request — tap anything to adjust, or skip with defaults.</p>
+    <div class="intake-fields">${rows}</div>
+    <div class="plan-tweak-row">
+      <input type="text" id="intakeNotesInput" placeholder="Optional extra note (mood, text, pacing)…" value="${esc(intake.notes || "")}" />
+    </div>
+    <div class="brain-note">${esc(routeNote)}</div>
+    <div class="gate-foot">
+      <span class="gate-ts">CoEdit prepares the plan next</span>
+      <div class="gate-foot-right">
+        <button type="button" class="btn btn-ghost btn-sm" data-intake-skip="1">Skip — use defaults</button>
+        <button type="button" class="btn btn-primary btn-sm" data-intake-confirm="1">Build plan</button>
+      </div>
+    </div>
+  </section>`;
+}
+
+function planCardHtml(proj) {
+  const plan = proj.plan;
+  if (!plan) return "";
+  const routeLabel =
+    plan.route === "direct"
+      ? "Direct fast-lane (0 CLI tokens)"
+      : plan.route === "guided_direct"
+      ? "Guided direct render"
+      : `CLI execution packet (${$("cliDriverSelect")?.value || "agy"})`;
+  const scriptLines = Array.isArray(plan.script) ? plan.script : [];
+  const bodyHtml = state.planEditOpen
+    ? `<div class="intake-fields">
+        <div>
+          <div class="intake-field-label">Hook</div>
+          <input type="text" id="planEditHook" value="${esc(plan.hook || "")}" />
+        </div>
+        <div>
+          <div class="intake-field-label">Summary</div>
+          <textarea id="planEditSummary" class="plan-edit-area" style="min-height:64px">${esc(plan.summary || "")}</textarea>
+        </div>
+        <div>
+          <div class="intake-field-label">Script / beats (one line per beat)</div>
+          <textarea id="planEditScript" class="plan-edit-area">${esc(scriptLines.join("\n"))}</textarea>
+        </div>
+        <div class="gate-foot-right" style="justify-content:flex-end">
+          <button type="button" class="btn btn-ghost btn-sm" data-plan-edit-toggle="1">Cancel</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-plan-save-edit="1">Save edits</button>
+        </div>
+      </div>`
+    : `${plan.hook ? `<p class="gate-sub" style="margin-bottom:4px"><strong>Hook:</strong> ${esc(plan.hook)}</p>` : ""}
+      <p class="gate-sub">${esc(plan.summary || "")}</p>
+      ${
+        scriptLines.length
+          ? `<ol class="plan-script-list">${scriptLines.map((l) => `<li>${esc(l)}</li>`).join("")}</ol>`
+          : ""
+      }
+      <div class="plan-tweak-row">
+        <input type="text" id="planTweakInput" placeholder="Tweak this plan (e.g. punchier hook, shorter, darker)…" />
+        <button type="button" class="btn btn-secondary btn-sm" data-plan-tweak="1">Tweak</button>
+      </div>`;
+  return `<section class="gate-card" role="region" aria-label="Project plan and script">
+    <div class="gate-head">
+      <span class="gate-eyebrow">${icon("layers", 14)} PLAN &amp; SCRIPT</span>
+      <span class="gate-ts">${esc(routeLabel)}</span>
+    </div>
+    <h3 class="gate-title">${esc(plan.title || proj.title || "Execution plan")}</h3>
+    ${bodyHtml}
+    ${plan.brainNote ? `<div class="brain-note">${esc(plan.brainNote)}</div>` : ""}
+    <div class="gate-foot">
+      <button type="button" class="btn btn-ghost btn-sm" data-plan-edit-toggle="1">${state.planEditOpen ? "Done editing" : "Edit directly"}</button>
+      <div class="gate-foot-right">
+        <button type="button" class="btn btn-primary btn-sm" data-plan-execute="1">Approve &amp; Build</button>
+      </div>
+    </div>
+  </section>`;
+}
+
 function renderActiveStage(forceScroll = false) {
   const proj = state.activeProject;
   const watermark = $("canvasWatermark");
@@ -1364,6 +1522,7 @@ function renderActiveStage(forceScroll = false) {
     watermark?.classList.add("hidden");
     $("activeProjectTitle").textContent = "";
     $("activePhaseChip").classList.add("hidden");
+    renderExecutionBadge(null);
     $("jumpLatestBtn").classList.add("hidden");
     renderStudioOverview();
     return;
@@ -1381,6 +1540,7 @@ function renderActiveStage(forceScroll = false) {
   chip.className = `phase-chip tone-${info.tone}`;
   chip.textContent = info.label;
   chip.classList.remove("hidden");
+  renderExecutionBadge(proj);
 
   const ribbon = $("fileRibbon");
   const allFiles = [...(proj.files?.inputs || []), ...(proj.files?.preview || []), ...(proj.files?.outputs || [])];
@@ -1427,6 +1587,20 @@ function renderActiveStage(forceScroll = false) {
       key: `msg:${mKey}`,
       renderKey: `${mKey}:${m.status || ""}:${String(m.content || "").length}:${toolsCount}:${attCount}:${showMode}`,
       render: () => messageBlockHtml(m),
+    });
+  }
+  if (proj.intake && !proj.intake.confirmed && !(proj.files?.outputs || []).length) {
+    items.push({
+      key: "brain-intake",
+      renderKey: `${proj.slug}:${proj.intake.updatedAtMs || 0}:${JSON.stringify(state.intakeDraftAnswers || {})}`,
+      html: intakeCardHtml(proj),
+    });
+  }
+  if (proj.plan && !(proj.files?.outputs || []).length && !proj.executionPacket) {
+    items.push({
+      key: "brain-plan",
+      renderKey: `${proj.slug}:${proj.plan.updatedAtMs || 0}:${state.planEditOpen ? "edit" : "view"}`,
+      html: planCardHtml(proj),
     });
   }
   if (phase === "brief_pending" && proj.brief?.plain_english_brief) {
@@ -2506,6 +2680,30 @@ async function sendCurrentPrompt() {
 
     const driver = $("cliDriverSelect").value;
     const driverCfg = getDriverCliSettings(driver);
+    const isFreshBrainStart = Boolean(newlyCreatedProject) && !wasBusy && !isSteering && Boolean(rawText);
+    if (isFreshBrainStart) {
+      state.intakeDraftAnswers = {};
+      state.planEditOpen = false;
+      state.busyStatus = "Inspecting request & media…";
+      updateBusyUI();
+      try {
+        const intakeRes = await state.client.runIntake(slug, { prompt: rawText });
+        if (intakeRes?.ok) {
+          const isExpress = $("speedProfileSelect")?.value === "express";
+          if (intakeRes.intake?.confirmed || isExpress) {
+            state.busyStatus = "CoEdit Brain drafting plan…";
+            updateBusyUI();
+            await state.client.generatePlan(slug);
+          }
+          state.busy = false;
+          updateBusyUI();
+          await refreshActiveDetail({ preserveStreaming: false });
+          return;
+        }
+      } catch {
+        // Fall through cleanly to normal CLI chat if Brain intake isn't available.
+      }
+    }
     const chatPromise = state.client
       .sendChat(slug, {
         prompt: rawText || "Use the attached files.",
@@ -3028,6 +3226,22 @@ function wireEvents() {
       showToast("danger", err?.message || "Could not save speed mode.");
     }
   });
+  $("brainModeSelect")?.addEventListener("change", async (ev) => {
+    if (!state.client) return;
+    const brainMode = String(ev.target.value || "auto").toLowerCase();
+    try {
+      await state.client.updateProfile({ brainMode });
+      if (state.tooling?.profile) state.tooling.profile.brainMode = brainMode;
+      const badge = $("brainModeBadge");
+      if (badge) {
+        badge.textContent = brainMode === "gemini" ? "GEMINI" : brainMode === "rules" ? "RULES" : brainMode === "cli_planner" ? "CLI" : "AUTO";
+        badge.className = `consent-status ${brainMode === "rules" ? "off" : "on"}`;
+      }
+      showToast("good", "CoEdit Brain mode updated.");
+    } catch (err) {
+      showToast("danger", err?.message || "Could not save Brain mode.");
+    }
+  });
 
   // settings popover
   $("themeSegmented").addEventListener("click", (ev) => {
@@ -3407,7 +3621,7 @@ function wireEvents() {
   });
 
   // console drawer
-  $("consoleRunBtn").addEventListener("click", async () => {
+  $("consoleRunBtn")?.addEventListener("click", async () => {
     const input = $("consoleCmdInput");
     const cmd = input.value.trim();
     if (!cmd) return;
@@ -3425,7 +3639,7 @@ function wireEvents() {
       appendConsoleLine(`[error] ${err?.message || "Command failed"}`);
     }
   });
-  $("consoleCmdInput").addEventListener("keydown", (ev) => {
+  $("consoleCmdInput")?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
       $("consoleRunBtn").click();
@@ -3470,6 +3684,135 @@ function wireEvents() {
         inputEl.focus();
         inputEl.placeholder = "Tell CoEdit what missed or what to change, then click Talk & tweak (or press Enter)…";
         showToast("info", "Tell CoEdit what to tweak or re-do, then send.");
+      }
+      return;
+    }
+    const chipBtn = ev.target.closest("[data-intake-chip]");
+    if (chipBtn) {
+      const f = chipBtn.dataset.intakeChip;
+      const rawVal = chipBtn.dataset.intakeVal;
+      state.intakeDraftAnswers = {
+        ...(state.intakeDraftAnswers || {}),
+        [f]: f === "lengthSec" ? Number(rawVal) : rawVal,
+      };
+      renderActiveStage();
+      return;
+    }
+    const intakeSkipBtn = ev.target.closest("[data-intake-skip]");
+    if (intakeSkipBtn && state.activeSlug) {
+      intakeSkipBtn.disabled = true;
+      try {
+        await state.client.runIntake(state.activeSlug, {
+          answers: state.activeProject?.intake?.answers || {},
+          notes: $("intakeNotesInput")?.value || "",
+        });
+        await state.client.generatePlan(state.activeSlug);
+        state.intakeDraftAnswers = {};
+        await refreshActiveDetail({ preserveStreaming: false });
+      } catch (err) {
+        if (intakeSkipBtn.isConnected) intakeSkipBtn.disabled = false;
+        showToast("danger", err?.message || "Could not build plan.");
+      }
+      return;
+    }
+    const intakeConfirmBtn = ev.target.closest("[data-intake-confirm]");
+    if (intakeConfirmBtn && state.activeSlug) {
+      intakeConfirmBtn.disabled = true;
+      try {
+        const merged = { ...(state.activeProject?.intake?.answers || {}), ...(state.intakeDraftAnswers || {}) };
+        await state.client.runIntake(state.activeSlug, {
+          answers: merged,
+          notes: $("intakeNotesInput")?.value || "",
+        });
+        await state.client.generatePlan(state.activeSlug);
+        state.intakeDraftAnswers = {};
+        await refreshActiveDetail({ preserveStreaming: false });
+      } catch (err) {
+        if (intakeConfirmBtn.isConnected) intakeConfirmBtn.disabled = false;
+        showToast("danger", err?.message || "Could not build plan.");
+      }
+      return;
+    }
+    const planEditToggle = ev.target.closest("[data-plan-edit-toggle]");
+    if (planEditToggle) {
+      state.planEditOpen = !state.planEditOpen;
+      renderActiveStage();
+      return;
+    }
+    const planSaveBtn = ev.target.closest("[data-plan-save-edit]");
+    if (planSaveBtn && state.activeSlug) {
+      planSaveBtn.disabled = true;
+      try {
+        const hook = $("planEditHook")?.value || "";
+        const summary = $("planEditSummary")?.value || "";
+        const script = String($("planEditScript")?.value || "")
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        await state.client.editPlan(state.activeSlug, { hook, summary, script });
+        state.planEditOpen = false;
+        await refreshActiveDetail({ preserveStreaming: false });
+        showToast("good", "Plan edits saved.");
+      } catch (err) {
+        if (planSaveBtn.isConnected) planSaveBtn.disabled = false;
+        showToast("danger", err?.message || "Could not save edits.");
+      }
+      return;
+    }
+    const planTweakBtn = ev.target.closest("[data-plan-tweak]");
+    if (planTweakBtn && state.activeSlug) {
+      const instruction = String($("planTweakInput")?.value || "").trim();
+      if (!instruction) {
+        showToast("info", "Type what you want changed first.");
+        return;
+      }
+      planTweakBtn.disabled = true;
+      try {
+        await state.client.generatePlan(state.activeSlug, { instruction });
+        await refreshActiveDetail({ preserveStreaming: false });
+        showToast("good", "Plan updated.");
+      } catch (err) {
+        if (planTweakBtn.isConnected) planTweakBtn.disabled = false;
+        showToast("danger", err?.message || "Could not tweak plan.");
+      }
+      return;
+    }
+    const planExecBtn = ev.target.closest("[data-plan-execute]");
+    if (planExecBtn && state.activeSlug) {
+      const planRoute = state.activeProject?.plan?.route || "";
+      const isDirectRoute = planRoute === "direct" || planRoute === "guided_direct";
+      const prevLabel = planExecBtn.innerHTML;
+      planExecBtn.disabled = true;
+      planExecBtn.innerHTML = `<span class="spinner"></span> ${isDirectRoute ? "Rendering…" : "Starting…"}`;
+      const driver = $("cliDriverSelect")?.value || "agy";
+      const driverCfg = getDriverCliSettings(driver);
+      state.busy = true;
+      state.busyStartedAt = Date.now();
+      state.busyStatus = isDirectRoute ? "CoEdit is rendering & running QA…" : "Compiling execution packet…";
+      updateBusyUI();
+      try {
+        const res = await state.client.executePacket(state.activeSlug, {
+          driver,
+          model: driverCfg.model || "",
+          effort: driverCfg.effort || "",
+        });
+        await refreshActiveDetail({ preserveStreaming: false });
+        await refreshProjects();
+        if (res?.mode === "direct") {
+          state.busy = false;
+          updateBusyUI();
+          showToast("good", "Built directly by CoEdit (0 CLI agent tokens)!");
+        } else {
+          showToast("info", `Packet sent to ${driver}.`);
+        }
+      } catch (err) {
+        state.busy = false;
+        updateBusyUI();
+        if (planExecBtn.isConnected) {
+          planExecBtn.disabled = false;
+          planExecBtn.innerHTML = prevLabel;
+        }
+        showToast("danger", err?.message || "Could not start build.");
       }
       return;
     }
@@ -3936,7 +4279,7 @@ async function boot() {
   await Promise.all([refreshProjects(), refreshTooling(), refreshHealthVersion()]);
   renderEngineConfig();
   renderActiveStage();
-  refreshCliModels().catch(() => {});
+  // Lazy-load CLI models when the user opens the model popover (saves ~5s on startup).
 
   if (!state.tooling?.profile?.onboardingCompleted) {
     state.onboarding.open();

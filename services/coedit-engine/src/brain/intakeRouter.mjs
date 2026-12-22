@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { buildAugmentedEnv, findBinary } from "../envPath.mjs";
+import { extractExplicitOverlayTitle } from "./brainService.mjs";
 
 const PLATFORM_PRESETS = {
   tiktok: { platform: "tiktok", label: "TikTok / Reels / Shorts", aspect: "9:16", defaultLengthSec: 20 },
@@ -15,27 +16,6 @@ const PLATFORM_PRESETS = {
 };
 
 const SKILL_ROUTES = [
-  {
-    id: "reframe_caption",
-    match: /\b(caption|subtitle|transcribe|reframe|vertical|9:16|crop|resize|trim|cut|clip|speed up|slow down)\b/i,
-    skills: ["coedit-media-ffmpeg", "coedit-visual-qa"],
-    tools: ["probe_media", "trim_concat_and_reframe", "apply_captions_and_look", "inspect_video_qc"],
-    routeHint: "direct",
-  },
-  {
-    id: "beat_cut",
-    match: /\b(beat[- ]?sync|to the beat|montage|highlight reel)\b/i,
-    skills: ["coedit-media-ffmpeg", "coedit-directing-craft", "coedit-visual-qa"],
-    tools: ["analyze_audio_beats", "auto_cut_to_beats", "mix_audio_duck_normalize", "inspect_video_qc"],
-    routeHint: "guided_direct",
-  },
-  {
-    id: "thumbnail_poster",
-    match: /\b(thumbnail|banner|poster|cover|flyer|social graphic|youtube art)\b/i,
-    skills: ["thumbnail-design", "coedit-image-design", "coedit-visual-qa"],
-    tools: ["create_thumbnail_or_poster", "inspect_image_metrics"],
-    routeHint: "guided_direct",
-  },
   {
     id: "stickman",
     match: /\b(stickman|stick figure|whiteboard animation|doodle)\b/i,
@@ -58,10 +38,10 @@ const SKILL_ROUTES = [
     routeHint: "cli_agent",
   },
   {
-    id: "motion_launch",
-    match: /\b(motion graphic|launch film|launch video|remotion|kinetic|logo sting|promo|ad card|ui animation)\b/i,
-    skills: ["coedit-motion-graphics", "coedit-remotion-motion", "coedit-visual-qa"],
-    tools: ["render_html_motion_frames", "inspect_video_qc"],
+    id: "adobe_app",
+    match: /\b(photoshop|after effects|premiere|illustrator|psd|aep|svg)\b/i,
+    skills: ["coedit-adobe-suite", "coedit-ui-graphic-design"],
+    tools: ["discover_adobe_apps", "photoshop_build_poster", "create_illustrator_svg"],
     routeHint: "cli_agent",
   },
   {
@@ -72,18 +52,39 @@ const SKILL_ROUTES = [
     routeHint: "cli_agent",
   },
   {
-    id: "adobe_app",
-    match: /\b(photoshop|after effects|premiere|illustrator|psd|aep|svg)\b/i,
-    skills: ["coedit-adobe-suite", "coedit-ui-graphic-design"],
-    tools: ["discover_adobe_apps", "photoshop_build_poster", "create_illustrator_svg"],
-    routeHint: "cli_agent",
-  },
-  {
     id: "resolve_app",
     match: /\b(davinci|resolve|color grade)\b/i,
     skills: ["davinci-resolve", "coedit-directing-craft", "coedit-visual-qa"],
     tools: ["discover_resolve", "import_and_build_timeline", "inspect_video_qc"],
     routeHint: "cli_agent",
+  },
+  {
+    id: "motion_launch",
+    match: /\b(motion graphic|launch film|launch video|product launch|remotion|kinetic|logo sting|promo|ad card|ui animation|ui reveal|test video|title card|intro video)\b/i,
+    skills: ["coedit-motion-graphics", "coedit-remotion-motion", "coedit-visual-qa"],
+    tools: ["render_html_motion_frames", "inspect_video_qc"],
+    routeHint: "cli_agent",
+  },
+  {
+    id: "thumbnail_poster",
+    match: /\b(thumbnail|banner|poster|cover|flyer|social graphic|youtube art)\b/i,
+    skills: ["thumbnail-design", "coedit-image-design", "coedit-visual-qa"],
+    tools: ["create_thumbnail_or_poster", "inspect_image_metrics"],
+    routeHint: "guided_direct",
+  },
+  {
+    id: "beat_cut",
+    match: /\b(beat[- ]?sync|to the beat|montage|highlight reel)\b/i,
+    skills: ["coedit-media-ffmpeg", "coedit-directing-craft", "coedit-visual-qa"],
+    tools: ["analyze_audio_beats", "auto_cut_to_beats", "mix_audio_duck_normalize", "inspect_video_qc"],
+    routeHint: "guided_direct",
+  },
+  {
+    id: "reframe_caption",
+    match: /\b(caption|subtitle|transcribe|reframe|vertical|9:16|crop|resize|trim|cut|clip|speed up|slow down)\b/i,
+    skills: ["coedit-media-ffmpeg", "coedit-visual-qa"],
+    tools: ["probe_media", "trim_concat_and_reframe", "apply_captions_and_look", "inspect_video_qc"],
+    routeHint: "direct",
   },
   {
     id: "short_form_default",
@@ -224,8 +225,8 @@ export function detectAnswersFromPrompt(prompt = "", media = [], defaultSpeed = 
   // Length (skip for still images)
   const isStill = detected.lengthSec === 0 || detected.platform === "thumbnail" || detected.platform === "poster";
   if (!isStill) {
-    const mSec = /\b(\d{1,3})\s*(?:s|sec|secs|second|seconds)\b/i.exec(text);
-    const mMin = /\b(\d{1,2})\s*(?:m|min|mins|minute|minutes)\b/i.exec(text);
+    const mSec = /\b(\d{1,3})[\s-]*(?:s|sec|secs|second|seconds)\b/i.exec(text);
+    const mMin = /\b(\d{1,2})[\s-]*(?:m|min|mins|minute|minutes)\b/i.exec(text);
     if (mSec) detected.lengthSec = Math.max(3, Math.min(300, Number(mSec[1])));
     else if (mMin) detected.lengthSec = Math.max(15, Math.min(300, Number(mMin[1]) * 60));
     else {
@@ -239,11 +240,12 @@ export function detectAnswersFromPrompt(prompt = "", media = [], defaultSpeed = 
   }
 
   // Audio mode
+  const hasAnyMedia = media.length > 0;
   if (isStill) {
     detected.audioMode = "none";
   } else if (/\b(voiceover|narrat|tts|speak|voice)\b/i.test(text)) {
     detected.audioMode = "voiceover";
-  } else if (/\b(beat[- ]?sync|music|song|track|phonk|audio track)\b/i.test(text) || media.some((m) => m.kind === "audio")) {
+  } else if (/\b(beat[- ]?sync|beat[- ]?drops?|music|song|track|phonk|audio track)\b/i.test(text) || media.some((m) => m.kind === "audio")) {
     detected.audioMode = "beat_sync";
   } else if (/\b(silent|no audio|mute|captions? only)\b/i.test(text)) {
     detected.audioMode = "captions_only";
@@ -253,7 +255,7 @@ export function detectAnswersFromPrompt(prompt = "", media = [], defaultSpeed = 
     missing.push("audioMode");
   }
 
-  detected.speedProfile = /\b(fast|express|quick|dont ask|don't ask|just do it|magic)\b/i.test(text)
+  detected.speedProfile = /\b(express(?:\s+mode)?|skip\s+(?:intake|questions)|dont ask|don't ask|just do it|magic)\b/i.test(text)
     ? "express"
     : defaultSpeed === "express"
     ? "express"
@@ -266,7 +268,7 @@ export function detectAnswersFromPrompt(prompt = "", media = [], defaultSpeed = 
       aspect: detected.aspect || preset.aspect,
       mood: detected.mood || "clean",
       lengthSec: detected.lengthSec !== undefined ? detected.lengthSec : preset.defaultLengthSec,
-      audioMode: detected.audioMode || (isStill ? "none" : "keep"),
+      audioMode: detected.audioMode || (isStill ? "none" : hasAnyMedia ? "keep" : "captions_only"),
       speedProfile: detected.speedProfile,
     },
     detectedFields: Object.keys(detected),
@@ -276,31 +278,47 @@ export function detectAnswersFromPrompt(prompt = "", media = [], defaultSpeed = 
 
 export function selectSkillsAndTools({ prompt = "", answers = {}, media = [], availableApps = [] } = {}) {
   const text = `${prompt} ${answers.platform || ""} ${answers.mood || ""}`;
+  const hasVideo = media.some((m) => m.kind === "video");
+  const hasImage = media.some((m) => m.kind === "image");
   const isSimpleSingleOp =
+    hasVideo &&
     /\b(trim|cut from|reframe|resize|crop to|add captions|auto[- ]?caption|subtitle)\b/i.test(prompt) &&
     !/\b(motion graphic|remotion|blender|3d|stickman|roblox|capcut|after effects|premiere|photoshop|davinci|aura|montage)\b/i.test(
       prompt
     );
 
+  const isBespokeArtwork =
+    /\b(illustration|clockwork|geometry|vector|artwork|mascot|logo|bespoke|editorial .* layout|minimalist .* layout|brand system|scene|character|photoreal|generate .* image|custom .* graphic)\b/i.test(
+      prompt
+    );
+
   let matched = SKILL_ROUTES.find((r) => r.match.test(text));
+  if (matched?.id === "reframe_caption" && !hasVideo) {
+    matched = SKILL_ROUTES.find((r) => r.id === "motion_launch");
+  }
   if (!matched) {
-    const hasVideo = media.some((m) => m.kind === "video");
-    const hasImage = media.some((m) => m.kind === "image");
     if (answers.platform === "thumbnail" || answers.platform === "poster" || (!hasVideo && hasImage)) {
       matched = SKILL_ROUTES.find((r) => r.id === "thumbnail_poster");
+    } else if (!hasVideo) {
+      matched = SKILL_ROUTES.find((r) => r.id === "motion_launch");
     } else {
       matched = SKILL_ROUTES.find((r) => r.id === "short_form_default");
     }
   }
 
   let routeHint = matched.routeHint;
-  if (isSimpleSingleOp && media.some((m) => m.kind === "video")) {
+  let skills = matched.skills.slice(0, 3);
+  let tools = [...matched.tools];
+  if (matched.id === "thumbnail_poster" && isBespokeArtwork && !hasImage) {
+    routeHint = "cli_agent";
+    skills = ["coedit-ui-graphic-design", "coedit-image-design", "coedit-visual-qa"];
+    tools = ["create_illustrator_svg", "generate_image_gemini", "inspect_image_metrics"];
+  } else if (isSimpleSingleOp) {
     routeHint = "direct";
+    matched = SKILL_ROUTES.find((r) => r.id === "reframe_caption") || matched;
+    skills = matched.skills.slice(0, 3);
+    tools = [...matched.tools];
   }
-
-  // Cap strictly to <= 3 skills so execution packets stay lean.
-  const skills = matched.skills.slice(0, 3);
-  const tools = [...matched.tools];
   const installedSet = new Set(
     (availableApps || []).filter((a) => a && a.installed).map((a) => String(a.id || "").toLowerCase())
   );
@@ -327,12 +345,20 @@ export function selectSkillsAndTools({ prompt = "", answers = {}, media = [], av
         targetLengthSec: answers.lengthSec || Math.round(primaryVideo.durationSec || 0),
       };
     } else if (primaryVideo) {
+      const vidDur = Number(primaryVideo.durationSec || 0);
+      const targetLengthSec = answers.lengthSec || Math.round(vidDur);
+      const startSec =
+        /\bbest\b/i.test(prompt) && vidDur > targetLengthSec + 3
+          ? Math.max(0, Math.round((vidDur - targetLengthSec) * 0.25))
+          : 0;
       recipe = {
         kind: matched.id === "beat_cut" && primaryAudio ? "beat_cut" : "reframe",
         sourcePath: primaryVideo.relPath,
         audioPath: primaryAudio?.relPath || "",
         aspect: answers.aspect || "9:16",
-        targetLengthSec: answers.lengthSec || Math.round(primaryVideo.durationSec || 0),
+        startSec,
+        targetLengthSec,
+        titleText: extractExplicitOverlayTitle(prompt),
       };
     }
   }

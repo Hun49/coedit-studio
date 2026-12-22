@@ -1,6 +1,6 @@
 # CoEdit marketing website
 
-Static marketing site for CoEdit Studio (`v0.8.0-beta.2`, with SHA-256 GitHub release checks, live skills & MCP auto-sync, CoEdit Brain v1, the direct fast-lane and faster startup). No build step, no dependencies, no external requests — just two HTML pages, one stylesheet, one progressive-enhancement script (theme switcher, scroll reveals, copy helper, OS detection), local fonts and real product screenshots.
+Static marketing site for CoEdit Studio (`v0.8.0-beta.3`, with SHA-256 GitHub release checks, live skills & MCP auto-sync, CoEdit Brain v1, the direct fast-lane and faster startup). No build step, no dependencies, no external requests — just two HTML pages, one stylesheet, one progressive-enhancement script (theme switcher, scroll reveals, copy helper, OS detection), local fonts and real product screenshots.
 
 ## Files
 
@@ -30,4 +30,4 @@ const DOWNLOADS = {
 };
 ```
 
-They currently point at the `v0.8.0-beta.2` GitHub release. If a value is left empty, the download button shows a friendly "link is being prepared" note instead of navigating to an empty link.
+They currently point at the `v0.8.0-beta.3` GitHub release. If a value is left empty, the download button shows a friendly "link is being prepared" note instead of navigating to an empty link.

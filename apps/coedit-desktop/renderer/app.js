@@ -50,6 +50,8 @@ const state = {
   streamingText: "",
   streamingTools: [],
   streamingCallouts: [],
+  pendingTweakGate: null,
+  pendingStageFocus: false,
   calloutState: {}, // id -> 'allowed' | 'dismissed'
   liveRenderRaf: 0,
   liveRenderTimer: 0,
@@ -732,6 +734,7 @@ async function selectProject(slug) {
   state.streamingText = "";
   state.streamingTools = [];
   state.streamingCallouts = [];
+  state.pendingTweakGate = null;
   state.calloutState = {};
   state.toolStartTimes.clear();
   resetLiveStreamCaches();
@@ -754,6 +757,9 @@ async function selectProject(slug) {
     if (state.busy && !state.busyStartedAt) state.busyStartedAt = Date.now();
     updateBusyUI();
     renderActiveStage(true);
+    if (!document.querySelector("dialog[open]") && (!document.activeElement || document.activeElement === document.body)) {
+      $("promptInput")?.focus();
+    }
   } catch (err) {
     if (state.activeSlug === slug) {
       state.activeSlug = prevSlug;
@@ -776,6 +782,7 @@ function startNewProject() {
   state.streamingText = "";
   state.streamingTools = [];
   state.streamingCallouts = [];
+  state.pendingTweakGate = null;
   state.errorNotice = "";
   resetLiveStreamCaches();
   state.busy = false;
@@ -1564,6 +1571,8 @@ function renderActiveStage(forceScroll = false) {
   }
 
   const msgList = $("messageList");
+  const prevFocusedEl = document.activeElement;
+  const focusWasInsideStage = Boolean(prevFocusedEl && msgList.contains(prevFocusedEl));
   let liveSlot = $("liveSlot");
   if (!liveSlot || liveSlot.parentElement !== msgList) {
     liveSlot = document.createElement("div");
@@ -1690,6 +1699,22 @@ function renderActiveStage(forceScroll = false) {
   }
   if (liveSlot.parentElement !== msgList || msgList.lastElementChild !== liveSlot) {
     msgList.appendChild(liveSlot);
+  }
+
+  if (focusWasInsideStage && prevFocusedEl && !prevFocusedEl.isConnected) {
+    state.pendingStageFocus = true;
+  }
+  if (state.pendingStageFocus && !document.querySelector("dialog[open]")) {
+    state.pendingStageFocus = false;
+    const curActive = document.activeElement;
+    if (!curActive || curActive === document.body || !msgList.contains(curActive)) {
+      const nextFocus =
+        msgList.querySelector("[data-plan-execute]:not(:disabled)") ||
+        msgList.querySelector("[data-gate-approve]:not(:disabled)") ||
+        msgList.querySelector("[data-intake-confirm]:not(:disabled)") ||
+        $("promptInput");
+      nextFocus?.focus();
+    }
   }
 
   renderSessionSidebar(proj);
@@ -2620,10 +2645,13 @@ function updateBusyUI() {
   }
   const input = $("promptInput");
   if (input && !input.value) {
+    const tweakActive = Boolean(state.pendingTweakGate && state.pendingTweakGate.slug === state.activeSlug);
     input.placeholder = busy
       ? state.midWorkMode === "queue"
         ? "Add a follow-up step to run after this finishes…"
         : "Adjust CoEdit mid-work (it adapts right away)…"
+      : tweakActive
+      ? "Describe what to change — press Enter to apply tweak…"
       : "Describe what you want…";
   }
   if (busy) {
@@ -2948,6 +2976,27 @@ async function sendCurrentPrompt() {
     }
 
     const savedPromptText = input.value;
+    const pendingTweak =
+      state.pendingTweakGate && state.pendingTweakGate.slug === slug ? { ...state.pendingTweakGate } : null;
+    if (pendingTweak && rawText && !entries.length && !wasBusy) {
+      state.pendingTweakGate = null;
+      input.placeholder = "Describe what you want…";
+      for (const entry of state.pendingAttachments) revokeAttachment(entry);
+      state.pendingAttachments = [];
+      renderPendingAttachments();
+      input.value = "";
+      autoGrowInput();
+      const ok = pendingTweak.isDelivery
+        ? await reviseCurrentProject("edit_only", rawText)
+        : await approveCheckpoint(pendingTweak.gate, false, null, rawText);
+      if (!ok && !input.value.trim()) {
+        input.value = savedPromptText;
+        autoGrowInput();
+        updateSendEnabled();
+      }
+      return;
+    }
+
     for (const entry of state.pendingAttachments) revokeAttachment(entry);
     state.pendingAttachments = [];
     renderPendingAttachments();
@@ -4007,6 +4056,7 @@ function wireEvents() {
           artifacts = JSON.parse(approveBtn.dataset.artifacts);
         } catch {}
       }
+      state.pendingStageFocus = true;
       approveBtn.disabled = true;
       const ok = await approveCheckpoint(checkpoint, true, artifacts);
       if (!ok && approveBtn.isConnected) approveBtn.disabled = false;
@@ -4015,25 +4065,31 @@ function wireEvents() {
     const changesBtn = ev.target.closest("[data-gate-changes]");
     if (changesBtn) {
       const cp = changesBtn.dataset.gateChanges;
+      const isDelivery = (state.activeProject?.files?.outputs || []).length > 0 && cp === "midway_preview";
       const inputEl = $("promptInput");
       const rawDraft = inputEl.value;
       const typed = rawDraft.trim();
       if (typed && cp) {
+        state.pendingTweakGate = null;
         changesBtn.disabled = true;
-        const ok = await approveCheckpoint(cp, false, null, typed);
+        const ok = isDelivery
+          ? await reviseCurrentProject("edit_only", typed)
+          : await approveCheckpoint(cp, false, null, typed);
         if (ok) {
           if (inputEl.value === rawDraft) {
             inputEl.value = "";
+            inputEl.placeholder = "Describe what you want…";
             autoGrowInput();
           }
         } else if (changesBtn.isConnected) {
           changesBtn.disabled = false;
         }
       } else {
+        state.pendingTweakGate = { gate: cp, isDelivery, slug: state.activeSlug };
         state.scrollFollow = true;
         inputEl.focus();
-        inputEl.placeholder = "Tell CoEdit what missed or what to change, then click Talk & tweak (or press Enter)…";
-        showToast("info", "Tell CoEdit what to tweak or re-do, then send.");
+        inputEl.placeholder = "Describe what to change — press Enter to apply tweak…";
+        showToast("info", "Describe what to change and press Enter to apply.");
       }
       return;
     }
@@ -4050,6 +4106,7 @@ function wireEvents() {
     }
     const intakeSkipBtn = ev.target.closest("[data-intake-skip]");
     if (intakeSkipBtn && state.activeSlug) {
+      state.pendingStageFocus = true;
       intakeSkipBtn.disabled = true;
       try {
         await state.client.runIntake(state.activeSlug, {
@@ -4067,6 +4124,7 @@ function wireEvents() {
     }
     const intakeConfirmBtn = ev.target.closest("[data-intake-confirm]");
     if (intakeConfirmBtn && state.activeSlug) {
+      state.pendingStageFocus = true;
       intakeConfirmBtn.disabled = true;
       try {
         const merged = { ...(state.activeProject?.intake?.answers || {}), ...(state.intakeDraftAnswers || {}) };
@@ -4132,6 +4190,7 @@ function wireEvents() {
       const planRoute = state.activeProject?.plan?.route || "";
       const isDirectRoute = planRoute === "direct" || planRoute === "guided_direct";
       const prevLabel = planExecBtn.innerHTML;
+      state.pendingStageFocus = true;
       planExecBtn.disabled = true;
       planExecBtn.innerHTML = `<span class="spinner"></span> ${isDirectRoute ? "Rendering…" : "Starting…"}`;
       const driver = $("cliDriverSelect")?.value || "agy";

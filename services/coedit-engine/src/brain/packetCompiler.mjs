@@ -156,6 +156,11 @@ export function buildCompactExecutionPrompt(packet, { slug = "" } = {}) {
     packet.delta
       ? `REVISION DELTA ONLY (from v${packet.delta.previousRevision}): ${packet.delta.note}\nDo NOT re-run intake or re-plan unchanged steps.`
       : "EXECUTE ONLY — Intake, brief, and planning are already approved. Do NOT ask redundant Q&A or scan unrelated skills.",
+    packet.brief?.speedProfile === "express"
+      ? `SPEED MODE: Render fast preview AND final output to ${packet.targets?.outputPath || ""} and run single-pass Vision QA.`
+      : !packet.delta
+      ? `MID-WAY PREVIEW GATE FIRST: Render ONLY a fast draft preview (540p/720p, fast preset) to ${packet.targets?.previewPath || ""}, run Vision QA on that preview, summarize in 2–4 plain sentences, and STOP so the user can approve before rendering ${packet.targets?.outputPath || ""}. Keep intermediates inside working/ (never inputs/).`
+      : `REVISION MODE: Apply the revision under working/, verify cleanly, and save to ${packet.targets?.previewPath || ""} / ${packet.targets?.outputPath || ""} (never write scratch assets into inputs/).`,
     "",
     `Target: ${packet.brief?.platform} (${packet.brief?.aspect}), mood=${packet.brief?.mood}, length=${packet.brief?.lengthSec}s, audio=${packet.brief?.audioMode}, speed=${packet.brief?.speedProfile}`,
     packet.brief?.hook ? `Hook: ${packet.brief.hook}` : "",

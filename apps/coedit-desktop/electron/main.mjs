@@ -603,7 +603,7 @@ function createWindow(engine) {
             runtime.geminiClearedOk &&
             runtime.workspacePathText &&
             runtime.updatesTabOk &&
-            runtime.versionText.includes("0.8.0-beta.2") &&
+            runtime.versionText.includes("0.8.0-beta.3") &&
             runtime.diagCopiedOk &&
             runtime.guideOpened &&
             runtime.tourReopened &&
@@ -904,6 +904,9 @@ if (gotSingleInstanceLock) {
 
   app.whenReady()
     .then(async () => {
+      try {
+        app.accessibilitySupportEnabled = true;
+      } catch {}
       registerIpcHandlers();
       const engine = await startBackendEngine();
       createWindow(engine);

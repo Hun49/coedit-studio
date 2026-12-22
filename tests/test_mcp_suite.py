@@ -1016,3 +1016,51 @@ def test_enterprise_security_blender_final_and_secret_priority(tmp_path: Path, m
     html_file.write_text("<html><body></body></html>", encoding="utf-8")
     res_lim = genai_srv.render_html_motion_frames(str(html_file), str(tmp_path / "huge.mp4"), width=8192)
     assert res_lim["ok"] is False and res_lim["error"] == "render_limits_exceeded"
+
+
+def test_media_reframe_title_overlay_and_macos_pc_control_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+    (tmp_path / ".coedit").mkdir(parents=True, exist_ok=True)
+    from coedit_media import server as media
+    from coedit_pc_control import server as pc
+    from common.consent_store import set_user_consent
+
+    # 1. trim_concat_and_reframe supports top title_text overlay badge cleanly
+    img_in = tmp_path / "frame.png"
+    media.create_thumbnail_or_poster(str(img_in), width=720, height=1280, title_text="SRC")
+    vid_out = tmp_path / "reframed_titled.mp4"
+    res = media.trim_concat_and_reframe(
+        clips=[{"path": str(img_in), "duration_sec": 1.2}],
+        output_path=str(vid_out),
+        width=540,
+        height=960,
+        fps=24,
+        quality="preview",
+        title_text="DEMO CLIP",
+    )
+    assert res["ok"] is True
+    assert res["probe"]["width"] == 540 and res["probe"]["height"] == 960
+
+    # 2. coedit_pc_control macOS list_windows & coordinate click_element
+    set_user_consent("Finder", granted=True, scope="ui-and-bridge")
+    monkeypatch.setattr(pc, "is_windows", lambda: False)
+    monkeypatch.setattr(pc, "is_linux", lambda: False)
+    monkeypatch.setattr(pc, "is_macos", lambda: True)
+    monkeypatch.setattr(pc.shutil, "which", lambda _cmd: "/usr/bin/osascript")
+
+    class _FakeProc:
+        def __init__(self, stdout: str = "", returncode: int = 0) -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = ""
+
+    monkeypatch.setattr(pc.subprocess, "run", lambda *a, **k: _FakeProc("Finder|101, CoEdit|202"))
+    lw = pc.list_windows()
+    assert lw["ok"] is True and lw["platform"] == "darwin"
+    assert lw["windows"] == [{"name": "Finder", "pid": 101}, {"name": "CoEdit", "pid": 202}]
+
+    monkeypatch.setattr(pc, "_macos_click_xy", lambda x, y: {"ok": True, "clicked_xy": [x, y]})
+    ck = pc.click_element("Finder", x=120, y=240)
+    assert ck == {"ok": True, "clicked_xy": [120, 240]}
+    bad_ck = pc.click_element("Finder", x=-5, y=10)
+    assert bad_ck["ok"] is False and bad_ck["error"] == "invalid_coordinates"

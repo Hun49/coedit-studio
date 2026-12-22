@@ -21,7 +21,7 @@ const MOOD_COLORS = {
   hype: { bg: "#090D16", accent: "#F97316" },
   cinematic: { bg: "#0B1020", accent: "#EAB308" },
   clean: { bg: "#0F172A", accent: "#38BDF8" },
-  dark: { bg: "#05070B", accent: "#38BDF8" },
+  dark: { bg: "#0E1526", accent: "#38BDF8" },
   funny: { bg: "#141026", accent: "#EC4899" },
 };
 
@@ -67,7 +67,7 @@ export async function runFastLaneRecipe({
       const bgRel = String(recipe.sourcePath || "").trim();
       const bgAbs = bgRel ? resolveInside(projDir, bgRel) : null;
       const titleText = String(recipe.titleText || packet?.brief?.title || slug).slice(0, 64);
-      const subText = String(recipe.subtitleText || packet?.brief?.hook || "").slice(0, 72);
+      const subText = String(recipe.subtitleText || "").slice(0, 72);
       const renderRes = unwrapBridge(
         await pythonBridge.call("media_create_thumbnail", {
           output_path: outputPath,
@@ -119,6 +119,7 @@ export async function runFastLaneRecipe({
           fps: quality === "preview" ? 24 : 30,
           audio_path: audioAbs && existsSync(audioAbs) ? audioAbs : null,
           quality,
+          title_text: String(recipe.titleText || "").slice(0, 48),
         })
       );
       if (!renderRes?.ok) {

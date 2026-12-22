@@ -52,6 +52,7 @@ const WORKER_SCRIPT = [
   "                fps=int(payload.get('fps', 30)),",
   "                audio_path=payload.get('audio_path'),",
   "                quality=payload.get('quality', 'final'),",
+  "                title_text=payload.get('title_text', ''),",
   "            )",
   "        elif op == 'media_create_thumbnail':",
   "            from coedit_media.server import create_thumbnail_or_poster",

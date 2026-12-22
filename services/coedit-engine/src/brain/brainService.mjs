@@ -32,12 +32,34 @@ function truncateWords(text = "", maxLen = 56) {
   return (lastSpace > maxLen * 0.45 ? cut.slice(0, lastSpace) : cut).trim();
 }
 
+export function extractExplicitOverlayTitle(prompt = "") {
+  const raw = String(prompt || "").trim();
+  if (!raw) return "";
+  const quoted = /["“”']([^"“”']{2,48})["“”']/.exec(raw);
+  if (quoted && quoted[1].trim()) return quoted[1].trim();
+  const explicitCue =
+    /\b(?:with|add|showing|saying|titled?)\s+(?:a\s+)?(?:(?:bold|white|black|punchy|big|large|clean|minimal|top|bottom|centered|main|custom|title|headline|text|caption)\s+){0,5}(?:title(?:\s+text)?|headline|text|caption|tagline)\s*(?:saying|reading|:)?\s*([A-Za-z0-9][A-Za-z0-9\s!&'+\-]{1,42}?)(?=(?:\s*(?:,|and\s+polish|and\s+export|for\s+(?:reels|tiktok|shorts|youtube)|inside|on\s+|$)))/i.exec(
+      raw
+    );
+  if (explicitCue && explicitCue[1].trim()) {
+    return explicitCue[1].trim();
+  }
+  const suffixCaps = /\b(?:text|title|headline|tagline)\s+([A-Z0-9][A-Z0-9\s!&'+\-]{1,36})$/.exec(raw);
+  if (suffixCaps && suffixCaps[1].trim()) {
+    return suffixCaps[1].trim();
+  }
+  return "";
+}
+
 function extractThumbHeadline(prompt = "") {
-  let clean = String(prompt || "").trim();
+  const explicit = extractExplicitOverlayTitle(prompt);
+  if (explicit) return truncateWords(explicit, 40).toUpperCase();
+  const clean = String(prompt || "").trim();
   const stripped = clean
     .replace(/^(please\s+)?(create|make|design|build|generate)\s+(a|an|me\s+a|me\s+an)?\s*/i, "")
-    .replace(/^(hype|cinematic|dark|clean|cool|awesome|epic|funny|viral|minimal|bold|modern|sleek)\s+/i, "")
-    .replace(/\b(youtube\s+thumbnail|yt\s+thumb|thumbnail|poster|banner|cover)\b/gi, "")
+    .replace(/\b\d{1,2}:\d{1,2}\b/g, " ")
+    .replace(/\b(hype|cinematic|dark|clean|cool|awesome|epic|funny|viral|minimal|bold|modern|sleek|luxury|editorial|white|black)\b/gi, " ")
+    .replace(/\b(youtube\s+channel\s+banner|youtube\s+thumbnail|yt\s+thumb|channel\s+banner|thumbnail|poster|banner|cover|text|headline|title|with|saying|vertical|horizontal)\b/gi, " ")
     .replace(/^\s*(about|for|of|with|that|showing)\s+/i, "")
     .replace(/\s+/g, " ")
     .trim();

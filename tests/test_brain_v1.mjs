@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { applyDirectPlanEdits, planWithBrain } from "../services/coedit-engine/src/brain/brainService.mjs";
+import { applyDirectPlanEdits, extractExplicitOverlayTitle, planWithBrain } from "../services/coedit-engine/src/brain/brainService.mjs";
 import { buildIntakeQuestions, buildIntakeState, selectSkillsAndTools } from "../services/coedit-engine/src/brain/intakeRouter.mjs";
 import {
   buildCompactExecutionPrompt,
@@ -314,6 +314,156 @@ test("CoEdit Brain E2E: HTTP intake/plan/edit/packet + direct fast-lane (0 CLI s
     assert.equal(captured.length, 1);
     assert.match(captured[0].stdin, /EXECUTE ONLY/);
     assert.match(captured[0].stdin, /execution_packet\.json/);
+  } finally {
+    await engine.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CoEdit Brain regressions: hyphenated duration, zero-input audio, bespoke/motion routing, execute brief_approved + midway_preview + revise", async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "coedit-brain-reg-"));
+  const captured = [];
+  const engine = await createCoeditEngine({
+    coeditRoot: tmp,
+    port: 0,
+    spawnFn: makeFakeCliSpawn(captured),
+  });
+  const headers = {
+    Authorization: `Bearer ${engine.token}`,
+    "Content-Type": "application/json",
+  };
+  const post = async (url, body) => {
+    const r = await fetch(`${engine.url}${url}`, { method: "POST", headers, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() };
+  };
+  const get = async (url) => {
+    const r = await fetch(`${engine.url}${url}`, { headers });
+    return { status: r.status, body: await r.json() };
+  };
+
+  try {
+    // 1. Hyphenated durations + quick adjective + no bogus 'keep' default with 0 inputs + motion routing
+    const vidSimple = buildIntakeState({
+      coeditRoot: REPO_ROOT,
+      slug: "vid-simple",
+      prompt: "Create a quick 5-second dark 9:16 vertical test video with bold title text BETA TEST",
+      detail: { files: { inputs: [] } },
+    });
+    assert.equal(vidSimple.answers.lengthSec, 5);
+    assert.equal(vidSimple.answers.speedProfile, "guided");
+    assert.notEqual(vidSimple.answers.audioMode, "keep");
+    assert.equal(vidSimple.workflowId, "motion_launch");
+    assert.equal(vidSimple.routeHint, "cli_agent");
+
+    const vidComplex = buildIntakeState({
+      coeditRoot: REPO_ROOT,
+      slug: "vid-complex",
+      prompt: "Make a 10-second dark futuristic 9:16 product launch video for PulseOS with kinetic spring UI reveal cards, beat drops, synced captions, and custom logo intro",
+      detail: { files: { inputs: [] } },
+    });
+    assert.equal(vidComplex.answers.lengthSec, 10);
+    assert.equal(vidComplex.answers.audioMode, "beat_sync");
+    assert.equal(vidComplex.workflowId, "motion_launch");
+    assert.equal(vidComplex.routeHint, "cli_agent");
+
+    const pktComplex = compileExecutionPacket({
+      coeditRoot: REPO_ROOT,
+      bundleRoot: REPO_ROOT,
+      slug: "vid-complex",
+      intake: vidComplex,
+      plan: { title: "PulseOS", summary: "Launch video", route: "cli_agent" },
+    });
+    assert.match(buildCompactExecutionPrompt(pktComplex, { slug: "vid-complex" }), /MID-WAY PREVIEW GATE FIRST/);
+
+    // 2. Bespoke art routes to cli_agent instead of plain rectangle fast-lane
+    const bespokeBanner = buildIntakeState({
+      coeditRoot: REPO_ROOT,
+      slug: "bespoke-banner",
+      prompt: "Design a luxury editorial 16:9 YouTube channel banner for Midnight Chapters with deep navy and warm bronze clockwork geometry, minimalist literary layout, and tagline Stay for the plot",
+      detail: { files: { inputs: [] } },
+    });
+    assert.equal(bespokeBanner.routeHint, "cli_agent");
+    assert.ok(bespokeBanner.skills.includes("coedit-ui-graphic-design"));
+
+    // 3. Explicit title extraction for thumbnail & video overlay
+    assert.equal(
+      extractExplicitOverlayTitle("Create a clean dark 16:9 YouTube thumbnail with bold white text BETA FAST"),
+      "BETA FAST"
+    );
+    assert.equal(
+      extractExplicitOverlayTitle("Trim the best 6 seconds of this screen recording, reframe to 9:16 vertical, add bold punchy top title DEMO CLIP, and polish for Reels"),
+      "DEMO CLIP"
+    );
+    const thumbIntake = buildIntakeState({
+      coeditRoot: REPO_ROOT,
+      slug: "thumb-headline",
+      prompt: "Create a clean dark 16:9 YouTube thumbnail with bold white text BETA FAST",
+      detail: { files: { inputs: [] } },
+    });
+    const thumbPlan = await planWithBrain({ coeditRoot: tmp, intake: thumbIntake, brainMode: "rules" });
+    assert.equal(thumbPlan.recipe?.titleText, "BETA FAST");
+    assert.equal(Boolean(thumbPlan.recipe?.subtitleText), false);
+
+    // 4. Execute -> brief_approved=true, execution_badge persisted, midway_preview succeeds, edit_only keeps brief_approved
+    const cCli = await post("/api/projects", {
+      name: "Gate Flow",
+      prompt: "Make a 10-second dark futuristic 9:16 product launch video for PulseOS",
+    });
+    const sCli = cCli.body.project.slug;
+    await post(`/api/projects/${sCli}/intake`, {
+      answers: { platform: "tiktok", aspect: "9:16", mood: "dark", lengthSec: 10, audioMode: "captions_only" },
+    });
+    await post(`/api/projects/${sCli}/plan`, {});
+    const exCli = await post(`/api/projects/${sCli}/execute`, { driver: "agy" });
+    assert.equal(exCli.status, 200);
+    assert.equal(exCli.body.mode, "cli_agent");
+
+    const afterExecDetail = await get(`/api/projects/${sCli}`);
+    assert.equal(afterExecDetail.body.project.state.brief_approved, true);
+    assert.equal(afterExecDetail.body.project.state.phase, "production");
+    assert.equal(afterExecDetail.body.project.state.execution_badge?.mode, "cli_agent");
+    assert.ok(existsSync(path.join(tmp, "projects", sCli, "brief.json")));
+
+    // Wait briefly for fake CLI output + syncProjectMediaCounters to settle
+    await new Promise((r) => setTimeout(r, 120));
+    mkdirSync(path.join(tmp, "projects", sCli, "preview"), { recursive: true });
+    writeFileSync(path.join(tmp, "projects", sCli, "preview", `${sCli}-preview.mp4`), "preview-bytes");
+
+    const cpRes = await post(`/api/projects/${sCli}/checkpoint`, {
+      checkpoint: "midway_preview",
+      approved: true,
+      artifact_paths: [`preview/${sCli}-preview.mp4`],
+    });
+    assert.equal(cpRes.status, 200);
+    assert.equal(cpRes.body.error, undefined);
+    assert.equal(cpRes.body.state.midway_preview_approved, true);
+    assert.equal(cpRes.body.state.phase, "final_render");
+
+    // Direct fast-lane execute also sets brief_approved=true so edit_only revise stays in production (not brief_pending)
+    const cDirect = await post("/api/projects", {
+      name: "Direct Thumb Revise",
+      prompt: "Create a clean dark 16:9 YouTube thumbnail with bold white text BETA FAST",
+    });
+    const sDir = cDirect.body.project.slug;
+    await post(`/api/projects/${sDir}/intake`, {});
+    await post(`/api/projects/${sDir}/plan`, {});
+    const exDir = await post(`/api/projects/${sDir}/execute`, {});
+    assert.equal(exDir.status, 200);
+    assert.equal(exDir.body.mode, "direct");
+    const stDir = JSON.parse(readFileSync(path.join(tmp, "projects", sDir, "project.json"), "utf8"));
+    assert.equal(stDir.brief_approved, true);
+    assert.equal(stDir.midway_preview_approved, true);
+    assert.equal(stDir.qa_verified, true);
+    assert.equal(stDir.phase, "delivered");
+
+    const revDir = await post(`/api/projects/${sDir}/revise`, {
+      scope: "edit_only",
+      reason: "Make headline bigger",
+      notifyAgent: false,
+    });
+    assert.equal(revDir.status, 200);
+    assert.equal(revDir.body.state.brief_approved, true);
+    assert.equal(revDir.body.state.phase, "production");
   } finally {
     await engine.close();
     rmSync(tmp, { recursive: true, force: true });

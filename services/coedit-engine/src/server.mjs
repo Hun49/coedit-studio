@@ -12,9 +12,9 @@ const ENGINE_BUNDLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 function readEngineVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(ENGINE_BUNDLE_ROOT, "services", "coedit-engine", "package.json"), "utf8"));
-    return String(pkg?.version || "0.8.0-beta.2");
+    return String(pkg?.version || "0.8.0-beta.3");
   } catch {
-    return "0.8.0-beta.2";
+    return "0.8.0-beta.3";
   }
 }
 const ENGINE_VERSION = readEngineVersion();
@@ -1547,46 +1547,124 @@ export async function createCoeditEngine({
                 deltaNote: String(body.deltaNote || ""),
               });
           await writeJsonAtomic(path.join(projDir, "execution_packet.json"), packet);
+          const nowMs = Date.now();
+          const plainBrief = {
+            title: packet.brief?.title || detail.title || slug,
+            mood: packet.brief?.mood || "clean",
+            platform: packet.brief?.platform || "tiktok",
+            aspect: packet.brief?.aspect || "9:16",
+            length: packet.brief?.lengthSec ? `${packet.brief.lengthSec}s` : "Still image",
+            hook: packet.brief?.hook || "",
+            summary: packet.brief?.summary || "",
+            script: Array.isArray(packet.script) ? packet.script : [],
+          };
+          await writeJsonAtomic(path.join(projDir, "brief.json"), {
+            plain_english_brief: plainBrief,
+            technical_spec: {
+              workflow_id: packet.workflowId,
+              route: packet.route,
+              skills: (packet.skills || []).map((s) => s.id),
+              tools: packet.tools || [],
+              targets: packet.targets || {},
+            },
+            required_capabilities: (packet.tools || []).slice(0, 8),
+            updated_at_ms: nowMs,
+          });
           const skillCount = (packet.skills || []).length;
           const driverUsed = String(body.driver || profile.cliAgent || "agy").trim();
+          const isDirectRoute = packet.route === "direct" || packet.route === "guided_direct";
+          const targetBadge = isDirectRoute
+            ? {
+                mode: packet.route,
+                label: `${packet.route === "direct" ? "Direct" : "Guided"} · ${skillCount} skill${skillCount === 1 ? "" : "s"}`,
+                driver: "coedit",
+                skillCount,
+              }
+            : {
+                mode: "cli_agent",
+                label: `via ${driverUsed} · packet · ${skillCount} skill${skillCount === 1 ? "" : "s"}`,
+                driver: driverUsed,
+                skillCount,
+              };
 
-          if (packet.route === "direct" || packet.route === "guided_direct") {
+          await updateProjectJsonLocked(activeRoot, slug, (st) => ({
+            ...(st || {}),
+            brief_approved: true,
+            phase: "production",
+            required_capabilities: (packet.tools || []).slice(0, 8),
+            approval_sources: {
+              ...((st && st.approval_sources) || {}),
+              brief_approved: "desktop_ui",
+            },
+            execution_badge: targetBadge,
+            history: [
+              ...((st && Array.isArray(st.history)) ? st.history : []),
+              {
+                event: "brief_approved",
+                approved: true,
+                approval_source: "desktop_ui",
+                notes: "Approved via CoEdit Brain plan",
+                ts: nowMs,
+              },
+            ],
+            updated_at_ms: nowMs,
+          })).catch(() => {});
+
+          if (isDirectRoute) {
+            const reqQuality = body.quality === "preview" ? "preview" : "final";
             const fastRes = await runFastLaneRecipe({
               coeditRoot: activeRoot,
               slug,
               packet,
               pythonBridge,
-              quality: body.quality === "preview" ? "preview" : "final",
+              quality: reqQuality,
             });
             if (fastRes.ok) {
               await syncProjectMediaCounters(activeRoot, slug).catch(() => null);
+              const isPreviewOnly = reqQuality === "preview";
+              const deliveryPhase = isPreviewOnly ? "preview_pending" : fastRes.qa?.passed ? "delivered" : "qa_pending";
               await updateProjectJsonLocked(activeRoot, slug, (st) => ({
                 ...(st || {}),
-                phase: fastRes.qa?.passed ? "delivered" : "qa_pending",
-                qa_verified: Boolean(fastRes.qa?.passed),
-                execution_badge: {
-                  mode: packet.route,
-                  label: `${packet.route === "direct" ? "Direct" : "Guided"} · ${skillCount} skill${skillCount === 1 ? "" : "s"}`,
-                  driver: "coedit",
-                  skillCount,
+                brief_approved: true,
+                midway_preview_approved: !isPreviewOnly,
+                qa_verified: !isPreviewOnly && Boolean(fastRes.qa?.passed),
+                previews: isPreviewOnly ? [fastRes.outputRel] : (st?.previews || []),
+                outputs: isPreviewOnly ? (st?.outputs || []) : [fastRes.outputRel],
+                phase: deliveryPhase,
+                approval_sources: {
+                  ...((st && st.approval_sources) || {}),
+                  brief_approved: "desktop_ui",
+                  ...(!isPreviewOnly ? { midway_preview: "desktop_ui" } : {}),
                 },
+                execution_badge: targetBadge,
                 updated_at_ms: Date.now(),
               })).catch(() => {});
               invalidateProjectCache(activeRoot, slug);
               const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
-              broadcast("project.updated", { slug, area: "outputs", ...(summary ? { summary } : {}) });
+              broadcast("project.updated", { slug, area: isPreviewOnly ? "preview" : "outputs", ...(summary ? { summary } : {}) });
               sendJson(res, 200, { ok: true, mode: "direct", packet, result: fastRes });
               return;
             }
           }
 
           // Complex task or fast-lane fallback -> single compact handoff to user's CLI agent
-          const badge = {
+          const cliBadge = {
             mode: "cli_agent",
             label: `via ${driverUsed} · packet · ${skillCount} skill${skillCount === 1 ? "" : "s"}`,
             driver: driverUsed,
             skillCount,
           };
+          await updateProjectJsonLocked(activeRoot, slug, (st) => ({
+            ...(st || {}),
+            brief_approved: true,
+            phase: "production",
+            approval_sources: {
+              ...((st && st.approval_sources) || {}),
+              brief_approved: "desktop_ui",
+            },
+            execution_badge: cliBadge,
+            updated_at_ms: Date.now(),
+          })).catch(() => {});
           const chatRes = await orchestrator.sendChatMessage({
             slug,
             prompt: String(body.deltaNote || "Execute the locked execution_packet.json cleanly."),
@@ -1596,8 +1674,8 @@ export async function createCoeditEngine({
             mode: body.deltaNote ? "steer" : "queue",
           });
           invalidateProjectCache(activeRoot, slug);
-          broadcast("project.updated", { slug, executionBadge: badge });
-          sendJson(res, chatRes.ok ? 200 : 400, { ok: chatRes.ok, mode: "cli_agent", badge, packet, chat: chatRes });
+          broadcast("project.updated", { slug, executionBadge: cliBadge });
+          sendJson(res, chatRes.ok ? 200 : 400, { ok: chatRes.ok, mode: "cli_agent", badge: cliBadge, packet, chat: chatRes });
           return;
         }
 

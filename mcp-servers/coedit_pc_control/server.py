@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import time
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -187,13 +188,37 @@ def list_windows() -> dict[str, Any]:
     if is_macos():
         if not shutil.which("osascript"):
             return {"ok": False, "error": "osascript_not_found"}
-        script = (
-            'tell application "System Events" to get {name, unix id} of every process '
-            "whose background only is false"
-        )
+        script = "\n".join([
+            'tell application "System Events"',
+            "  set outList to {}",
+            "  repeat with p in (every process whose background only is false)",
+            '    set end of outList to ((name of p) & "|" & (unix id of p))',
+            "  end repeat",
+            "  return outList",
+            "end tell",
+        ])
         try:
             res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=10)
-            return {"ok": res.returncode == 0, "platform": "darwin", "raw_processes": res.stdout.strip(), "stderr": res.stderr.strip()}
+            raw = res.stdout.strip()
+            windows: list[dict[str, Any]] = []
+            if res.returncode == 0 and raw:
+                for token in raw.split(","):
+                    part = token.strip()
+                    if "|" in part:
+                        w_name, pid_str = part.rsplit("|", 1)
+                        try:
+                            windows.append({"name": w_name.strip(), "pid": int(pid_str.strip())})
+                        except ValueError:
+                            windows.append({"name": w_name.strip(), "pid": pid_str.strip()})
+                    elif part:
+                        windows.append({"name": part, "pid": None})
+            return {
+                "ok": res.returncode == 0,
+                "platform": "darwin",
+                "windows": windows,
+                "raw_processes": raw,
+                "stderr": res.stderr.strip(),
+            }
         except subprocess.TimeoutExpired:
             return {"ok": False, "platform": "darwin", "error": "osascript_timeout"}
 
@@ -277,6 +302,45 @@ end tell
     return {"ok": False, "error": "unsupported_ui_tree_platform"}
 
 
+def _macos_click_xy(x: int, y: int) -> dict[str, Any]:
+    try:
+        import ctypes
+        import ctypes.util
+
+        app_services_path = ctypes.util.find_library("ApplicationServices")
+        if not app_services_path:
+            return {"ok": False, "error": "core_graphics_unavailable"}
+        cg = ctypes.CDLL(app_services_path)
+
+        class CGPoint(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+        cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, CGPoint, ctypes.c_uint32]
+        cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+        cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+        cg.CGEventPost.restype = None
+        cg.CFRelease.argtypes = [ctypes.c_void_p]
+        cg.CFRelease.restype = None
+
+        pt = CGPoint(float(x), float(y))
+        down = cg.CGEventCreateMouseEvent(None, 1, pt, 0)
+        up = cg.CGEventCreateMouseEvent(None, 2, pt, 0)
+        if not down or not up:
+            if down:
+                cg.CFRelease(down)
+            if up:
+                cg.CFRelease(up)
+            return {"ok": False, "error": "cgevent_create_failed", "xy": [x, y]}
+        cg.CGEventPost(0, down)
+        time.sleep(0.02)
+        cg.CGEventPost(0, up)
+        cg.CFRelease(down)
+        cg.CFRelease(up)
+        return {"ok": True, "clicked_xy": [x, y]}
+    except Exception as exc:
+        return {"ok": False, "error": "macos_click_xy_failed", "message": str(exc)}
+
+
 @mcp.tool()
 def focus_window(app_name: str, workflow_id: str = "") -> dict[str, Any]:
     """Bring an open desktop application window to the foreground (consent-gated)."""
@@ -304,12 +368,29 @@ def focus_window(app_name: str, workflow_id: str = "") -> dict[str, Any]:
             if not shutil.which("osascript"):
                 return {"ok": False, "error": "osascript_not_found"}
             safe = _applescript_escape(app_name)
+            script = "\n".join([
+                'tell application "System Events"',
+                f'  set matches to (every process whose background only is false and (name is "{safe}" or name contains "{safe}"))',
+                "  if (count of matches) > 0 then",
+                "    set targetProc to item 1 of matches",
+                "    set frontmost of targetProc to true",
+                '    return "focused:" & (name of targetProc)',
+                "  end if",
+                "end tell",
+                f'tell application "{safe}" to activate',
+                f'return "activated:{safe}"',
+            ])
             try:
                 res = subprocess.run(
-                    ["osascript", "-e", f'tell application "{safe}" to activate'],
+                    ["osascript", "-e", script],
                     capture_output=True, text=True, timeout=10,
                 )
-                return {"ok": res.returncode == 0, "app_name": app_name, "stderr": res.stderr.strip()}
+                return {
+                    "ok": res.returncode == 0,
+                    "app_name": app_name,
+                    "result": res.stdout.strip(),
+                    "stderr": res.stderr.strip(),
+                }
             except subprocess.TimeoutExpired:
                 return {"ok": False, "error": "focus_timeout", "app_name": app_name}
 
@@ -365,6 +446,8 @@ def click_element(
                 return {"ok": False, "error": "click_failed", "message": str(exc)}
 
         if is_macos():
+            if x is not None and y is not None:
+                return _macos_click_xy(int(x), int(y))
             if not shutil.which("osascript"):
                 return {"ok": False, "error": "osascript_not_found"}
             safe_app = _applescript_escape(app_name)
@@ -372,9 +455,32 @@ def click_element(
                 safe_el = _applescript_escape(element_name)
                 script = f'''
 tell application "System Events"
-  if not (exists process "{safe_app}") then error "Process not running"
-  tell process "{safe_app}"
-    click (first UI element of window 1 whose name contains "{safe_el}")
+  set matches to (every process whose background only is false and (name is "{safe_app}" or name contains "{safe_app}"))
+  if (count of matches) = 0 then error "Process not running"
+  tell (item 1 of matches)
+    set frontmost to true
+    set found to (every UI element of window 1 whose name contains "{safe_el}")
+    if (count of found) > 0 then
+      click (item 1 of found)
+      return "clicked_direct"
+    end if
+    repeat with el in (entire contents of window 1)
+      try
+        set nm to (name of el) as text
+        if nm contains "{safe_el}" then
+          click el
+          return "clicked_nested"
+        end if
+      end try
+      try
+        set ds to (description of el) as text
+        if ds contains "{safe_el}" then
+          click el
+          return "clicked_nested_desc"
+        end if
+      end try
+    end repeat
+    error "AX element not found"
   end tell
 end tell
 '''
@@ -383,12 +489,13 @@ end tell
                     return {
                         "ok": res.returncode == 0,
                         "clicked_element": element_name,
+                        "result": res.stdout.strip(),
                         "stderr": res.stderr.strip(),
-                        "hint": "If AX click fails on custom UI, use REA `capture_native_ui_scenario`.",
+                        "hint": "If AX click fails on Chromium/custom UI, capture coordinates via inspect_ui_tree/vision and call click_element with x, y.",
                     }
                 except subprocess.TimeoutExpired:
                     return {"ok": False, "error": "click_timeout", "element_name": element_name}
-            return {"ok": False, "error": "provide_element_name_or_use_rea_capture_native_ui_scenario"}
+            return {"ok": False, "error": "provide_element_name_or_xy"}
 
         return {"ok": False, "error": "unsupported_platform"}
     finally:

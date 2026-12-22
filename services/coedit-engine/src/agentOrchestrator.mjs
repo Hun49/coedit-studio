@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { buildCompactExecutionPrompt } from "./brain/packetCompiler.mjs";
 import { parseAgyStreamLine, parseDriverStreamLine, resolveDriverCommand } from "./cliDrivers.mjs";
 import { buildAugmentedEnv, findBinary } from "./envPath.mjs";
-import { appendProjectMessage, getProjectDetail, getProjectTurnContext, updateProjectJsonLocked } from "./projectStore.mjs";
+import { appendProjectMessage, getProjectDetail, getProjectTurnContext, syncProjectMediaCounters, updateProjectJsonLocked } from "./projectStore.mjs";
 
 const ORCHESTRATOR_BUNDLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -665,6 +665,7 @@ export class AgentOrchestrator {
           message: ev.error || finalText || "The agent returned an error.",
         });
       }
+      await syncProjectMediaCounters(this.coeditRoot, sess.slug).catch(() => null);
       this.emitEvent("project.updated", { slug: sess.slug });
 
       if (turn) {
@@ -841,6 +842,7 @@ export class AgentOrchestrator {
           message: errDetail ? failureText : `${failureText} — try switching CLI engine in the topbar (e.g. agy) or checking CLI auth.`,
         });
       }
+      await syncProjectMediaCounters(this.coeditRoot, sess.slug).catch(() => null);
       this.emitEvent("project.updated", { slug: sess.slug });
       sess.proc = null;
       sess.activeTurn = null;

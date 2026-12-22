@@ -509,6 +509,7 @@ def trim_concat_and_reframe(
     audio_path: str | None = None,
     quality: str = "final",
     max_workers: int = 4,
+    title_text: str = "",
 ) -> dict[str, Any]:
     """Assemble video/image clips into a single reframed MP4 (default 9:16 1080x1920) using parallel HW/fast segment encoding."""
     if not clips:
@@ -525,7 +526,7 @@ def trim_concat_and_reframe(
     out.parent.mkdir(parents=True, exist_ok=True)
     enc_args = select_h264_encoder_args(ffmpeg, quality=quality)
 
-    def _build_and_encode_segment(idx: int, c: dict[str, Any], seg: Path) -> dict[str, Any] | None:
+    def _build_and_encode_segment(idx: int, c: dict[str, Any], seg: Path, title_overlay_png: Path | None = None) -> dict[str, Any] | None:
         raw_path = str(c.get("path") or "")
         if not raw_path.strip():
             return {"ok": False, "error": "invalid_clip_spec", "clip_index": idx}
@@ -556,7 +557,16 @@ def trim_concat_and_reframe(
                 ffmpeg, "-y",
                 "-loop", "1", "-t", str(dur), "-i", str(src),
                 "-f", "lavfi", "-t", str(dur), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                "-vf", vf,
+            ]
+            if title_overlay_png is not None:
+                cmd += [
+                    "-i", str(title_overlay_png),
+                    "-filter_complex", f"[0:v]{vf}[vbase];[vbase][2:v]overlay=0:0[vout]",
+                    "-map", "[vout]", "-map", "1:a:0",
+                ]
+            else:
+                cmd += ["-vf", vf]
+            cmd += [
                 *enc_args,
                 "-c:a", "aac", "-b:a", "192k", "-shortest",
                 str(seg),
@@ -587,9 +597,17 @@ def trim_concat_and_reframe(
 
             if probe.get("has_audio"):
                 af = _atempo_chain(speed)
-                cmd = [
-                    ffmpeg, "-y", *in_args, "-i", str(src),
-                    "-vf", vf, "-af", af,
+                cmd = [ffmpeg, "-y", *in_args, "-i", str(src)]
+                if title_overlay_png is not None:
+                    cmd += [
+                        "-i", str(title_overlay_png),
+                        "-filter_complex", f"[0:v]{vf}[vbase];[vbase][1:v]overlay=0:0[vout]",
+                        "-map", "[vout]", "-map", "0:a:0",
+                    ]
+                else:
+                    cmd += ["-vf", vf]
+                cmd += [
+                    "-af", af,
                     "-ar", "48000", "-ac", "2",
                     *enc_args,
                     "-c:a", "aac", "-b:a", "192k",
@@ -600,7 +618,16 @@ def trim_concat_and_reframe(
                 cmd = [
                     ffmpeg, "-y", *in_args, "-i", str(src),
                     "-f", "lavfi", "-t", str(max(0.1, seg_dur)), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                    "-vf", vf,
+                ]
+                if title_overlay_png is not None:
+                    cmd += [
+                        "-i", str(title_overlay_png),
+                        "-filter_complex", f"[0:v]{vf}[vbase];[vbase][2:v]overlay=0:0[vout]",
+                        "-map", "[vout]", "-map", "1:a:0",
+                    ]
+                else:
+                    cmd += ["-vf", vf]
+                cmd += [
                     *enc_args,
                     "-c:a", "aac", "-b:a", "192k", "-shortest",
                     str(seg),
@@ -612,18 +639,32 @@ def trim_concat_and_reframe(
     try:
         with tempfile.TemporaryDirectory(prefix="coedit_seg_") as tmp:
             tmp_dir = Path(tmp)
+            title_overlay_png: Path | None = None
+            clean_title = str(title_text or "").strip()
+            if clean_title:
+                title_overlay_png = tmp_dir / "title_overlay.png"
+                top_margin = int(height * 0.085) if height > width else int(height * 0.06)
+                _render_overlay_pill_png(
+                    clean_title,
+                    width,
+                    height,
+                    title_overlay_png,
+                    position="top",
+                    margin=top_margin,
+                    font_scale=0.056,
+                )
             seg_paths = [tmp_dir / f"seg_{idx:03d}.mp4" for idx in range(len(clips))]
             workers = max(1, min(int(max_workers or 4), len(clips), 4))
             if workers == 1:
                 for idx, c in enumerate(clips):
-                    err = _build_and_encode_segment(idx, c, seg_paths[idx])
+                    err = _build_and_encode_segment(idx, c, seg_paths[idx], title_overlay_png)
                     if err:
                         return err
             else:
                 errors: dict[int, dict[str, Any]] = {}
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     futs = {
-                        pool.submit(_build_and_encode_segment, idx, c, seg_paths[idx]): idx
+                        pool.submit(_build_and_encode_segment, idx, c, seg_paths[idx], title_overlay_png): idx
                         for idx, c in enumerate(clips)
                     }
                     for fut in as_completed(futs):
@@ -843,9 +884,19 @@ def _wrap_caption_text(text: str, draw: Any, font: Any, max_width: int) -> str:
     return "\n".join(wrapped_lines) if wrapped_lines else textwrap.fill(text, width=28)
 
 
-def _render_fullframe_caption_png(text: str, video_w: int, video_h: int, margin_bottom: int, out_png: Path) -> None:
+def _render_overlay_pill_png(
+    text: str,
+    video_w: int,
+    video_h: int,
+    out_png: Path,
+    *,
+    position: str = "bottom",
+    margin: int = 0,
+    font_scale: float = 0.052,
+    fill_rgba: tuple[int, int, int, int] = (10, 14, 24, 195),
+) -> None:
     Image, ImageDraw, _ = _pil()
-    font_size = max(28, int(video_w * 0.052))
+    font_size = max(28, int(min(video_w, video_h) * font_scale))
     font = _pick_font(font_size)
     canvas = Image.new("RGBA", (video_w, video_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
@@ -856,13 +907,20 @@ def _render_fullframe_caption_png(text: str, video_w: int, video_h: int, margin_
     box_w = min(video_w - 40, tw + pad_x * 2)
     box_h = th + pad_y * 2
     bx0 = (video_w - box_w) // 2
-    by1 = video_h - margin_bottom
-    by0 = max(20, by1 - box_h)
-    draw.rounded_rectangle([bx0, by0, bx0 + box_w, by0 + box_h], radius=16, fill=(10, 14, 24, 195))
+    if position == "top":
+        by0 = max(20, margin)
+    else:
+        by1 = video_h - margin
+        by0 = max(20, by1 - box_h)
+    draw.rounded_rectangle([bx0, by0, bx0 + box_w, by0 + box_h], radius=16, fill=fill_rgba)
     tx = (video_w - tw) // 2 - bbox[0]
     ty = by0 + pad_y - bbox[1]
     draw.multiline_text((tx, ty), wrapped, font=font, fill=(255, 255, 255, 255), align="center", stroke_width=3, stroke_fill=(0, 0, 0, 255))
     canvas.save(str(out_png), format="PNG", compress_level=1)
+
+
+def _render_fullframe_caption_png(text: str, video_w: int, video_h: int, margin_bottom: int, out_png: Path) -> None:
+    _render_overlay_pill_png(text, video_w, video_h, out_png, position="bottom", margin=margin_bottom)
 
 
 @mcp.tool()
@@ -1044,6 +1102,20 @@ def create_thumbnail_or_poster(
         img = img.crop((left, top, left + width, top + height))
     else:
         img = Image.new("RGBA", (width, height), bg_color)
+        # Studio backdrop gradient so solid dark themes keep depth and avoid crushed-black luma warnings
+        hex_c = accent_color.lstrip("#")
+        if len(hex_c) == 6:
+            try:
+                ar, ag, ab = int(hex_c[0:2], 16), int(hex_c[2:4], 16), int(hex_c[4:6], 16)
+            except ValueError:
+                ar, ag, ab = 56, 189, 248
+        else:
+            ar, ag, ab = 56, 189, 248
+        glow_mask = Image.radial_gradient("L").resize((width, height), Image.Resampling.BILINEAR)
+        glow_mask = glow_mask.point(lambda p: int(round(92 * max(0.0, 1.0 - (p / 255.0)))))
+        glow_layer = Image.new("RGBA", (width, height), (min(255, ar + 40), min(255, ag + 40), min(255, ab + 40), 255))
+        glow_layer.putalpha(glow_mask)
+        img = Image.alpha_composite(img, glow_layer)
 
     top_y = int(height * 0.35)
     scrim_h = max(1, height - top_y)

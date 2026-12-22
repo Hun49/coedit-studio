@@ -1,7 +1,7 @@
 {
   "name": "coedit",
   "description": "CoEdit autonomous creative studio plugin: preflight governance, vision directing, media/3D/CapCut/Adobe/Resolve/PC-control MCP servers, and safety hooks.",
-  "version": "0.8.0-beta.1",
+  "version": "0.8.0-beta.2",
   "author": {
     "name": "CoEdit Contributors"
   },

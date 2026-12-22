@@ -842,7 +842,7 @@ test("Settings server toggles, CLI profile persistence, secrets priority, verify
 
   try {
     const verifyHealth = await client.health();
-    assert.equal(verifyHealth.version, "0.8.0-beta.1");
+    assert.equal(verifyHealth.version, "0.8.0-beta.2");
 
     // 1. User-saved secrets.env overrides ambient shell env in buildAugmentedEnv
     saveCoeditSecrets(tmpRoot, { GEMINI_API_KEY: "AIza-user-saved-override" });
@@ -2084,7 +2084,7 @@ test("Audit #7 Test Coverage: CoEditClient SDK lifecycle, HTTP 400/413/416/multi
   }
 });
 
-test("Beta 0.8.0-beta.1 readiness: sanitized diagnostics API and coedit-website verification", async () => {
+test("Beta 0.8.0-beta.2 readiness: sanitized diagnostics API and coedit-website verification", async () => {
   const tmpRoot = createTempWorkspace();
   const tmpSessionsDir = mkdtempSync(path.join(os.tmpdir(), "coedit_beta_sess_"));
   const prevUiSessDir = process.env.COEDIT_UI_SESSIONS_DIR;
@@ -2099,7 +2099,7 @@ test("Beta 0.8.0-beta.1 readiness: sanitized diagnostics API and coedit-website 
 
     const diag = await client.diagnostics();
     assert.equal(diag.ok, true);
-    assert.equal(diag.version, "0.8.0-beta.1");
+    assert.equal(diag.version, "0.8.0-beta.2");
     assert.equal(diag.providers?.GEMINI_API_KEY, true);
     assert.ok(Array.isArray(diag.cliAgents) && diag.cliAgents.length >= 5);
     assert.ok(diag.serversSummary && diag.serversSummary.total >= 9);
@@ -2109,7 +2109,7 @@ test("Beta 0.8.0-beta.1 readiness: sanitized diagnostics API and coedit-website 
     const webRoot = path.join(repoRoot, "apps", "coedit-website");
     const indexHtml = readFileSync(path.join(webRoot, "index.html"), "utf8");
     const downloadsHtml = readFileSync(path.join(webRoot, "downloads.html"), "utf8");
-    assert.match(indexHtml, /v0\.8\.0-beta\.1/);
+    assert.match(indexHtml, /v0\.8\.0-beta\.2/);
     assert.match(indexHtml, /property="og:title"/);
     assert.match(indexHtml, /Gemini CLI/);
     assert.equal(indexHtml.includes("Cursor"), false);

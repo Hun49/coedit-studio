@@ -12,9 +12,9 @@ const ENGINE_BUNDLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 function readEngineVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(ENGINE_BUNDLE_ROOT, "services", "coedit-engine", "package.json"), "utf8"));
-    return String(pkg?.version || "0.8.0-beta.1");
+    return String(pkg?.version || "0.8.0-beta.2");
   } catch {
-    return "0.8.0-beta.1";
+    return "0.8.0-beta.2";
   }
 }
 const ENGINE_VERSION = readEngineVersion();

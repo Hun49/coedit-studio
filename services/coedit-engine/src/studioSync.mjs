@@ -165,7 +165,7 @@ export function collectStudioPackEntries(repoRoot) {
 
 export function buildStudioPackArtifacts({ repoRoot, outDir, packVersion, minAppVersion = "" } = {}) {
   const rootPkg = readJsonSafe(path.join(repoRoot, "package.json"), {});
-  const appVer = String(rootPkg.version || "0.8.0-beta.1");
+  const appVer = String(rootPkg.version || "0.8.0-beta.2");
   const ver = String(packVersion || appVer);
   const minVer = String(minAppVersion || appVer);
   const entries = collectStudioPackEntries(repoRoot);

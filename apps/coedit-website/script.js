@@ -1,11 +1,11 @@
 // CoEdit website — tiny static interactions only.
 
-// Public beta installer links (published GitHub release: v0.7.0-beta.1).
+// Public beta installer links (target release: v0.8.0-beta.1).
 // Leave a value empty to show the "link is being prepared" note instead of navigating.
 const DOWNLOADS = {
-  mac: "https://github.com/Hun49/coedit-studio/releases/download/v0.7.0-beta.1/CoEdit-0.7.0-beta.1-mac-arm64.dmg",
-  win: "https://github.com/Hun49/coedit-studio/releases/download/v0.7.0-beta.1/CoEdit-0.7.0-beta.1-win-x64-setup.exe",
-  linux: "https://github.com/Hun49/coedit-studio/releases/download/v0.7.0-beta.1/CoEdit-0.7.0-beta.1-linux-x86_64.AppImage",
+  mac: "https://github.com/Hun49/coedit-studio/releases/download/v0.8.0-beta.1/CoEdit-0.8.0-beta.1-mac-arm64.dmg",
+  win: "https://github.com/Hun49/coedit-studio/releases/download/v0.8.0-beta.1/CoEdit-0.8.0-beta.1-win-x64-setup.exe",
+  linux: "https://github.com/Hun49/coedit-studio/releases/download/v0.8.0-beta.1/CoEdit-0.8.0-beta.1-linux-x86_64.AppImage",
 };
 
 const OS_INFO = {

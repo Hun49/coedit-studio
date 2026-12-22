@@ -131,6 +131,8 @@ test("CoEdit Desktop Electron UI executes all Settings actions end-to-end with z
     assert.equal(profile.cliSettings?.opencode?.provider, "opencode-go");
     assert.equal(profile.cliSettings?.opencode?.model, "opencode-go/kimi-k3.1-pro");
     assert.equal(profile.cliSettings?.opencode?.effort, "high");
+    assert.equal(profile.includeBetaUpdates, false);
+    assert.equal(profile.autoSyncStudioPack, true);
     assert.deepEqual(profile.disabledServers, []);
 
     const consent = JSON.parse(readFileSync(path.join(tmpRoot, ".coedit", "consent.json"), "utf8"));

@@ -96,6 +96,11 @@ const state = {
   cliCatalogLoading: false,
   enginePopOpen: false,
   sendInFlight: false,
+  updateStatus: null,
+  updateCheckBusy: false,
+  updateDownloadBusy: false,
+  studioSyncBusy: false,
+  updateBannerDismissedKey: localStorage.getItem("coedit_dismissed_update_key") || "",
   themeMedia: window.matchMedia("(prefers-color-scheme: dark)"),
   narrowMedia: window.matchMedia("(max-width: 1279px)"),
 };
@@ -2044,6 +2049,298 @@ function renderToolchainStatus() {
   }
 }
 
+function getUpdateViewModel(st = state.updateStatus) {
+  const cur = String(st?.currentVersion || "");
+  const avail = st?.updateState?.available || null;
+  const dl = st?.updateState?.downloaded || null;
+  const sync = st?.syncState || null;
+  const hasAvailable = Boolean(avail?.version && avail.version !== cur);
+  const hasDownloadedReady = Boolean(
+    dl?.filePath && dl?.version && dl.version !== cur && (!avail?.version || dl.version === avail.version)
+  );
+  const importance = String(dl?.importance || avail?.importance || "optional").toLowerCase();
+  const isImportant = importance === "major" || importance === "important";
+  return { cur, avail, dl, sync, hasAvailable, hasDownloadedReady, importance, isImportant };
+}
+
+function renderUpdateUI() {
+  const st = state.updateStatus;
+  const { avail, dl, sync, hasAvailable, hasDownloadedReady, importance, isImportant } = getUpdateViewModel(st);
+
+  const betaToggle = $("includeBetaToggle");
+  if (betaToggle && st) betaToggle.checked = Boolean(st.includeBetaUpdates);
+  const syncToggle = $("autoSyncStudioToggle");
+  if (syncToggle && st) syncToggle.checked = st.autoSyncStudioPack !== false;
+
+  const checkBtn = $("checkUpdatesBtn");
+  if (checkBtn) {
+    checkBtn.disabled = state.updateCheckBusy || state.updateDownloadBusy;
+    checkBtn.textContent = state.updateCheckBusy ? "Checking…" : "Check for updates";
+  }
+  const syncBtn = $("syncStudioPackBtn");
+  if (syncBtn) {
+    syncBtn.disabled = state.studioSyncBusy;
+    syncBtn.textContent = state.studioSyncBusy ? "Syncing…" : "Sync skills & MCPs";
+  }
+
+  const appBadge = $("appUpdateBadge");
+  const appText = $("appUpdateStatusText");
+  const applyBtn = $("applyAppUpdateBtn");
+  if (appBadge && appText && applyBtn) {
+    if (state.updateDownloadBusy) {
+      appBadge.textContent = "DOWNLOADING";
+      appBadge.className = "consent-status off";
+      appText.textContent = `Downloading ${avail?.tag || "update"} and verifying SHA-256 checksum…`;
+      applyBtn.classList.remove("hidden");
+      applyBtn.disabled = true;
+      applyBtn.textContent = "Downloading…";
+    } else if (hasDownloadedReady) {
+      appBadge.textContent = "READY TO INSTALL";
+      appBadge.className = "consent-status on";
+      appText.textContent = `CoEdit v${dl.version} downloaded and SHA-256 verified (${dl.assetName || "installer"}). Click Restart / Install to open the unsigned installer.`;
+      applyBtn.classList.remove("hidden");
+      applyBtn.disabled = false;
+      applyBtn.textContent = "Restart / Install";
+    } else if (hasAvailable) {
+      appBadge.textContent =
+        importance === "major" ? "MAJOR UPDATE" : importance === "important" ? "IMPORTANT" : "UPDATE AVAILABLE";
+      appBadge.className = "consent-status on";
+      appText.textContent = `${avail.name || avail.tag || `v${avail.version}`} (${importance}) is available for ${st?.platform || "this OS"} (${avail.asset?.name || "installer"}).`;
+      applyBtn.classList.remove("hidden");
+      applyBtn.disabled = false;
+      applyBtn.textContent = "Download update";
+    } else {
+      applyBtn.classList.add("hidden");
+      if (st?.updateState?.lastError) {
+        appBadge.textContent = "CHECK ISSUE";
+        appBadge.className = "consent-status off";
+        appText.textContent = `Could not reach release check (${st.updateState.lastError}). Current version: v${st?.currentVersion || "—"}.`;
+      } else {
+        appBadge.textContent = "UP TO DATE";
+        appBadge.className = "consent-status off";
+        const checkedNote = st?.updateState?.lastCheckedAtMs
+          ? ` Last checked ${relTime(st.updateState.lastCheckedAtMs)}.`
+          : "";
+        appText.textContent = st
+          ? `Running v${st.currentVersion} (${st.includeBetaUpdates ? "beta + main" : "stable"} channel).${checkedNote}`
+          : "Checking update status…";
+      }
+    }
+  }
+
+  const syncBadge = $("studioSyncBadge");
+  const syncText = $("studioSyncStatusText");
+  if (syncBadge && syncText) {
+    const activePack = sync?.installedPackVersion || st?.installedPackVersion || "";
+    if (state.studioSyncBusy) {
+      syncBadge.textContent = "SYNCING";
+      syncBadge.className = "consent-status off";
+      syncText.textContent = "Downloading and verifying studio skills & MCP pack…";
+    } else if (sync?.requiresAppUpdate && sync?.minAppVersion) {
+      syncBadge.textContent = "APP UPDATE NEEDED";
+      syncBadge.className = "consent-status off";
+      syncText.textContent = `Skill pack ${sync.availablePackVersion || "latest"} requires CoEdit v${sync.minAppVersion} or newer.`;
+    } else if (sync?.lastError) {
+      syncBadge.textContent = "SYNC ISSUE";
+      syncBadge.className = "consent-status off";
+      syncText.textContent = `Last skill sync notice: ${sync.lastError}. Local bundled skills remain active.`;
+    } else if (activePack) {
+      syncBadge.textContent = `PACK ${activePack}`;
+      syncBadge.className = "consent-status on";
+      syncText.textContent = `First-party skills & MCPs synced (${sync?.lastSyncedAtMs ? relTime(sync.lastSyncedAtMs) : "active"}). Custom servers untouched.`;
+    } else {
+      syncBadge.textContent = "BUNDLED";
+      syncBadge.className = "consent-status off";
+      syncText.textContent = "Using bundled skills & MCP definitions. Sync checks pull updates without reinstalling the app.";
+    }
+  }
+
+  const dot = $("settingsUpdatesDot");
+  if (dot) dot.classList.toggle("hidden", !(hasDownloadedReady || hasAvailable || Boolean(sync?.requiresAppUpdate)));
+
+  const banner = $("updateBanner");
+  if (!banner) return;
+  const bannerKey = hasDownloadedReady
+    ? `dl:${dl.version}`
+    : hasAvailable
+      ? `avail:${avail.version}`
+      : sync?.requiresAppUpdate
+        ? `sync:${sync.minAppVersion}`
+        : "";
+  if (!bannerKey || state.updateBannerDismissedKey === bannerKey) {
+    banner.classList.add("hidden");
+    banner.dataset.bannerKey = "";
+    return;
+  }
+  banner.dataset.bannerKey = bannerKey;
+  banner.classList.remove("hidden", "ready", "important");
+  const badgeEl = $("updateBannerBadge");
+  const titleEl = $("updateBannerTitle");
+  const subEl = $("updateBannerSub");
+  const primaryBtn = $("bannerPrimaryUpdateBtn");
+  if (hasDownloadedReady) {
+    banner.classList.add("ready");
+    if (isImportant) banner.classList.add("important");
+    if (badgeEl) badgeEl.textContent = isImportant ? "IMPORTANT READY" : "UPDATE READY";
+    if (titleEl) titleEl.textContent = `Install CoEdit v${dl.version}`;
+    if (subEl) subEl.textContent = "SHA-256 verified. Restart to open installer.";
+    if (primaryBtn) {
+      primaryBtn.textContent = "Restart / Install";
+      primaryBtn.disabled = false;
+    }
+  } else if (hasAvailable) {
+    if (isImportant) banner.classList.add("important");
+    if (badgeEl) {
+      badgeEl.textContent =
+        importance === "major" ? "MAJOR UPDATE" : importance === "important" ? "IMPORTANT UPDATE" : "UPDATE AVAILABLE";
+    }
+    if (titleEl) titleEl.textContent = `CoEdit v${avail.version}`;
+    if (subEl) {
+      subEl.textContent = state.updateDownloadBusy
+        ? "Downloading & verifying SHA-256…"
+        : isImportant
+          ? "Important update — downloading quietly."
+          : "Optional release available on GitHub.";
+    }
+    if (primaryBtn) {
+      primaryBtn.textContent = state.updateDownloadBusy ? "Downloading…" : "Download";
+      primaryBtn.disabled = state.updateDownloadBusy;
+    }
+  } else if (sync?.requiresAppUpdate) {
+    banner.classList.add("important");
+    if (badgeEl) badgeEl.textContent = "SKILLS SYNC";
+    if (titleEl) titleEl.textContent = `Update to v${sync.minAppVersion}+`;
+    if (subEl) subEl.textContent = "Required for newer skills & MCP updates.";
+    if (primaryBtn) {
+      primaryBtn.textContent = "Check update";
+      primaryBtn.disabled = state.updateCheckBusy;
+    }
+  }
+}
+
+async function refreshUpdateStatus() {
+  if (!state.client) return null;
+  try {
+    const res = await state.client.getUpdateStatus();
+    if (res?.ok) state.updateStatus = res;
+  } catch {}
+  renderUpdateUI();
+  return state.updateStatus;
+}
+
+async function checkUpdatesAction({ silent = false, autoDownloadIfImportant = true } = {}) {
+  if (!state.client || state.updateCheckBusy) return null;
+  state.updateCheckBusy = true;
+  renderUpdateUI();
+  try {
+    const res = await state.client.checkUpdates({ autoDownloadIfImportant, waitDownload: false });
+    await refreshUpdateStatus();
+    if (!silent) {
+      if (res?.available?.version) {
+        const msg = res.available.autoDownload
+          ? `Important update v${res.available.version} found — downloading in background.`
+          : `Update v${res.available.version} is available to download.`;
+        showToast("info", msg);
+      } else {
+        showToast("good", `CoEdit Studio is up to date (v${res?.currentVersion || state.updateStatus?.currentVersion || ""}).`);
+      }
+    }
+    return res;
+  } catch (err) {
+    await refreshUpdateStatus();
+    if (!silent) showToast("danger", err?.message || "Could not check for updates.");
+    return null;
+  } finally {
+    state.updateCheckBusy = false;
+    renderUpdateUI();
+  }
+}
+
+async function triggerPrimaryUpdateAction() {
+  if (!state.client) return;
+  const { avail, dl, sync, hasAvailable, hasDownloadedReady } = getUpdateViewModel();
+  if (hasDownloadedReady) {
+    if (!window.coeditDesktop?.installUpdate) {
+      showToast("info", `Installer verified at ${dl.filePath}. Run from the desktop app to launch.`);
+      return;
+    }
+    try {
+      const res = await window.coeditDesktop.installUpdate(dl.filePath);
+      if (res?.ok) {
+        showToast("good", res.message || "Launching verified installer…");
+      } else {
+        showToast("danger", res?.error || "Could not open the downloaded installer.");
+      }
+    } catch (err) {
+      showToast("danger", err?.message || "Installer launch failed.");
+    }
+    return;
+  }
+  if (hasAvailable) {
+    if (state.updateDownloadBusy) return;
+    state.updateDownloadBusy = true;
+    renderUpdateUI();
+    try {
+      const dlRes = await state.client.downloadUpdate(avail);
+      await refreshUpdateStatus();
+      if (dlRes?.ok) {
+        showToast("good", `v${avail.version} downloaded & SHA-256 verified — click Restart / Install.`);
+      } else {
+        showToast("danger", dlRes?.error || "Download failed verification.");
+      }
+    } catch (err) {
+      await refreshUpdateStatus();
+      showToast("danger", err?.message || "Could not download update.");
+    } finally {
+      state.updateDownloadBusy = false;
+      renderUpdateUI();
+    }
+    return;
+  }
+  if (sync?.requiresAppUpdate) {
+    await checkUpdatesAction({ silent: false, autoDownloadIfImportant: true });
+  }
+}
+
+async function syncStudioPackAction({ silent = false, applyAlways = false } = {}) {
+  if (!state.client || state.studioSyncBusy) return null;
+  state.studioSyncBusy = true;
+  renderUpdateUI();
+  try {
+    const res = applyAlways
+      ? await state.client.applyStudioSync({ force: false })
+      : await state.client.checkStudioSync({ autoApply: true, force: false });
+    await refreshUpdateStatus();
+    if (res?.applied) await refreshTooling();
+    if (!silent) {
+      if (res?.requiresAppUpdate) {
+        showToast("warning", `Skill pack needs CoEdit v${res.minAppVersion} or newer.`);
+      } else if (res?.applied) {
+        showToast("good", `Synced studio pack (${res.filesCount || 0} updated).`);
+      } else if (res?.upToDate) {
+        showToast("good", "Skills & built-in MCP tools are already up to date.");
+      }
+    }
+    return res;
+  } catch (err) {
+    await refreshUpdateStatus();
+    if (!silent) showToast("danger", err?.message || "Could not sync skills & MCPs.");
+    return null;
+  } finally {
+    state.studioSyncBusy = false;
+    renderUpdateUI();
+  }
+}
+
+async function runBackgroundUpdateAndSync() {
+  const st = await refreshUpdateStatus();
+  if (!st || st.skipStartupCheck) return;
+  if (st.autoSyncStudioPack !== false) {
+    await syncStudioPackAction({ silent: true, applyAlways: false }).catch(() => {});
+  }
+  await checkUpdatesAction({ silent: true, autoDownloadIfImportant: true }).catch(() => {});
+}
+
 function renderWorkersAndLock() {
   const t = state.tooling;
   if (!t) return;
@@ -2877,6 +3174,8 @@ function openSettings(tab) {
   renderToolingPanel();
   renderGeminiKeyStatus();
   renderToolchainStatus();
+  renderUpdateUI();
+  if (!state.updateStatus) refreshUpdateStatus().catch(() => {});
   if (!dlg.open) dlg.showModal();
 }
 
@@ -3252,6 +3551,57 @@ function wireEvents() {
     state.glassOn = ev.target.checked;
     localStorage.setItem("coedit_glass", state.glassOn ? "on" : "off");
     applyGlass();
+  });
+  $("checkUpdatesBtn")?.addEventListener("click", () => {
+    checkUpdatesAction({ silent: false, autoDownloadIfImportant: true });
+  });
+  $("applyAppUpdateBtn")?.addEventListener("click", () => {
+    triggerPrimaryUpdateAction();
+  });
+  $("bannerPrimaryUpdateBtn")?.addEventListener("click", () => {
+    triggerPrimaryUpdateAction();
+  });
+  $("bannerDetailsUpdateBtn")?.addEventListener("click", () => {
+    openSettings("updates");
+  });
+  $("dismissUpdateBannerBtn")?.addEventListener("click", () => {
+    const key = $("updateBanner")?.dataset.bannerKey || "";
+    if (key) {
+      state.updateBannerDismissedKey = key;
+      try {
+        localStorage.setItem("coedit_dismissed_update_key", key);
+      } catch {}
+    }
+    $("updateBanner")?.classList.add("hidden");
+  });
+  $("syncStudioPackBtn")?.addEventListener("click", () => {
+    syncStudioPackAction({ silent: false, applyAlways: true });
+  });
+  $("includeBetaToggle")?.addEventListener("change", async (ev) => {
+    if (!state.client) return;
+    const includeBetaUpdates = Boolean(ev.target.checked);
+    try {
+      await state.client.updateProfile({ includeBetaUpdates });
+      if (state.updateStatus) state.updateStatus.includeBetaUpdates = includeBetaUpdates;
+      renderUpdateUI();
+      showToast("info", includeBetaUpdates ? "Beta releases enabled." : "Switched to stable releases only.");
+    } catch (err) {
+      ev.target.checked = !includeBetaUpdates;
+      showToast("danger", err?.message || "Could not save release channel preference.");
+    }
+  });
+  $("autoSyncStudioToggle")?.addEventListener("change", async (ev) => {
+    if (!state.client) return;
+    const autoSyncStudioPack = Boolean(ev.target.checked);
+    try {
+      await state.client.updateProfile({ autoSyncStudioPack });
+      if (state.updateStatus) state.updateStatus.autoSyncStudioPack = autoSyncStudioPack;
+      renderUpdateUI();
+      showToast("info", autoSyncStudioPack ? "Skills & MCP auto-sync enabled." : "Skills & MCP auto-sync paused.");
+    } catch (err) {
+      ev.target.checked = !autoSyncStudioPack;
+      showToast("danger", err?.message || "Could not save sync preference.");
+    }
   });
   $("settingsTourBtn").addEventListener("click", () => {
     toggleSettings(false);
@@ -4136,6 +4486,17 @@ function registerRealtimeHandlers() {
     }
   });
   client.on("tooling.updated", () => scheduleToolingRefresh());
+  client.on("updates.updated", (d) => {
+    if (d?.kind === "app_downloaded" && d?.downloaded?.version) {
+      state.updateDownloadBusy = false;
+      showToast("good", `CoEdit v${d.downloaded.version} downloaded & verified — click Restart / Install.`);
+    } else if (d?.kind === "app_error") {
+      state.updateDownloadBusy = false;
+    } else if (d?.kind === "studio_sync" && d?.sync?.applied) {
+      scheduleToolingRefresh(40);
+    }
+    refreshUpdateStatus().catch(() => {});
+  });
   client.on("consent.updated", (d) => {
     if (d?.consent && state.tooling) {
       state.tooling.consent = d.consent;
@@ -4284,6 +4645,9 @@ async function boot() {
   if (!state.tooling?.profile?.onboardingCompleted) {
     state.onboarding.open();
   }
+  setTimeout(() => {
+    runBackgroundUpdateAndSync().catch(() => {});
+  }, 1500);
 }
 
 boot().catch((err) => {

@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -355,6 +357,35 @@ function createWindow(engine) {
             document.querySelector('[data-settings-tab="workspace"]')?.click();
             const workspacePathText = document.getElementById("workspacePath")?.textContent || "";
 
+            // 7b. Updates & Sync tab
+            document.querySelector('[data-settings-tab="updates"]')?.click();
+            const updatesReady = Boolean(
+              await waitUntil(
+                () =>
+                  document.getElementById("includeBetaToggle") &&
+                  (document.getElementById("appUpdateStatusText")?.textContent || "").includes("Running v"),
+                5000
+              )
+            );
+            const betaTog = document.getElementById("includeBetaToggle");
+            const syncTog = document.getElementById("autoSyncStudioToggle");
+            const betaWasOn = Boolean(betaTog?.checked);
+            if (betaTog) {
+              betaTog.checked = false;
+              betaTog.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(160);
+            }
+            const syncWasOn = Boolean(syncTog?.checked);
+            if (syncTog) {
+              syncTog.checked = false;
+              syncTog.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(120);
+              syncTog.checked = true;
+              syncTog.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(160);
+            }
+            const updatesTabOk = Boolean(updatesReady && betaWasOn && syncWasOn);
+
             // 8. Tour & guide tab (version, docs, tour & sanitized diagnostics copy)
             document.querySelector('[data-settings-tab="about"]')?.click();
             const versionText = document.getElementById("appVersionMeta")?.textContent || "";
@@ -521,6 +552,7 @@ function createWindow(engine) {
               geminiClearedOk,
               toolchainLabel,
               workspacePathText,
+              updatesTabOk,
               versionText,
               diagCopiedOk,
               guideOpened,
@@ -570,7 +602,8 @@ function createWindow(engine) {
             runtime.clearVisible &&
             runtime.geminiClearedOk &&
             runtime.workspacePathText &&
-            runtime.versionText.includes("0.7.0-beta.1") &&
+            runtime.updatesTabOk &&
+            runtime.versionText.includes("0.8.0-beta.1") &&
             runtime.diagCopiedOk &&
             runtime.guideOpened &&
             runtime.tourReopened &&
@@ -783,6 +816,63 @@ function registerIpcHandlers() {
     if (BLOCKED_OPEN_EXTS.has(ext)) return false;
     const errMsg = await shell.openPath(safePath);
     return !errMsg;
+  });
+
+  ipcMain.handle("coedit:install-update", async (_ev, requestedPath) => {
+    if (!engineInstance) return { ok: false, error: "engine_unavailable" };
+    const root = engineInstance.getCoeditRoot();
+    const updatesDir = path.join(root, ".coedit", "updates");
+    const stateFile = path.join(root, ".coedit", "update_state.json");
+    if (!existsSync(updatesDir) || !existsSync(stateFile)) {
+      return { ok: false, error: "no_verified_update" };
+    }
+    let dl;
+    try {
+      dl = JSON.parse(readFileSync(stateFile, "utf8"))?.downloaded;
+    } catch {
+      dl = null;
+    }
+    const candidate = String(requestedPath || dl?.filePath || "").trim();
+    if (!candidate || !dl?.filePath || !dl?.sha256) {
+      return { ok: false, error: "no_verified_update" };
+    }
+    try {
+      const realUpdates = realpathSync(updatesDir);
+      const realTarget = realpathSync(path.resolve(candidate));
+      const realRecorded = realpathSync(path.resolve(dl.filePath));
+      if (realTarget !== realRecorded || !realTarget.startsWith(realUpdates + path.sep)) {
+        return { ok: false, error: "update_path_not_allowed" };
+      }
+      const actualSha = crypto.createHash("sha256").update(readFileSync(realTarget)).digest("hex");
+      if (actualSha !== String(dl.sha256).toLowerCase()) {
+        return { ok: false, error: "update_sha256_mismatch" };
+      }
+      if (process.platform === "darwin") {
+        const errMsg = await shell.openPath(realTarget);
+        if (errMsg) return { ok: false, error: errMsg };
+        return { ok: true, mode: "dmg_opened", message: "Installer opened — drag CoEdit to Applications to finish updating." };
+      }
+      if (process.platform === "win32") {
+        if (!realTarget.toLowerCase().endsWith(".exe")) {
+          const errMsg = await shell.openPath(realTarget);
+          return errMsg ? { ok: false, error: errMsg } : { ok: true, mode: "opened" };
+        }
+        const child = spawn(realTarget, [], { detached: true, stdio: "ignore", windowsHide: false });
+        child.unref();
+        setTimeout(() => app.quit(), 400);
+        return { ok: true, mode: "installer_launched", message: "Installer launched — CoEdit will close to complete the update." };
+      }
+      if (realTarget.toLowerCase().endsWith(".appimage")) {
+        try {
+          chmodSync(realTarget, 0o755);
+        } catch {}
+      }
+      const errMsg = await shell.openPath(realTarget);
+      if (errMsg) return { ok: false, error: errMsg };
+      return { ok: true, mode: "opened", message: "Update package opened." };
+    } catch (err) {
+      return { ok: false, error: err?.message || "install_update_failed" };
+    }
   });
 
   ipcMain.handle("coedit:copy-text", (_ev, text) => {

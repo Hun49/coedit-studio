@@ -12,9 +12,9 @@ const ENGINE_BUNDLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 function readEngineVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(ENGINE_BUNDLE_ROOT, "services", "coedit-engine", "package.json"), "utf8"));
-    return String(pkg?.version || "0.7.0-beta.1");
+    return String(pkg?.version || "0.8.0-beta.1");
   } catch {
-    return "0.7.0-beta.1";
+    return "0.8.0-beta.1";
   }
 }
 const ENGINE_VERSION = readEngineVersion();
@@ -23,6 +23,8 @@ import { applyDirectPlanEdits, planWithBrain } from "./brain/brainService.mjs";
 import { runFastLaneRecipe } from "./brain/fastLane.mjs";
 import { buildIntakeQuestions, buildIntakeState } from "./brain/intakeRouter.mjs";
 import { buildRevisionDeltaPacket, compileExecutionPacket } from "./brain/packetCompiler.mjs";
+import { checkAndSyncStudioPack } from "./studioSync.mjs";
+import { checkForAppUpdate, downloadAndVerifyUpdate, isBetaVersion } from "./updateManager.mjs";
 import { discoverCliModels } from "./cliCatalog.mjs";
 import {
   invalidateDiscoveryCache,
@@ -685,6 +687,12 @@ export async function createCoeditEngine({
               ...(typeof body.cliAgent === "string" && body.cliAgent.trim() ? { cliAgent: body.cliAgent.trim() } : {}),
               ...(nextSpeedProfile ? { speedProfile: nextSpeedProfile } : {}),
               ...(nextBrainMode ? { brainMode: nextBrainMode } : {}),
+              ...(typeof body.includeBetaUpdates === "boolean"
+                ? { includeBetaUpdates: body.includeBetaUpdates }
+                : {}),
+              ...(typeof body.autoSyncStudioPack === "boolean"
+                ? { autoSyncStudioPack: body.autoSyncStudioPack }
+                : {}),
               ...(mergedCliSettings ? { cliSettings: mergedCliSettings } : {}),
               ...(typeof body.autoApproveCliPermissions === "boolean"
                 ? { autoApproveCliPermissions: body.autoApproveCliPermissions }
@@ -707,6 +715,148 @@ export async function createCoeditEngine({
         orchestrator.invalidateIdleSessions();
         broadcast("tooling.updated", { profileUpdated: true });
         sendJson(res, 200, { ok: true, profile: nextProfile });
+        return;
+      }
+
+      // 4d. App Updates & Live Skills/MCP Auto-Sync
+      if (req.method === "GET" && pathname === "/api/updates/status") {
+        const st = readCoeditStateFiles(activeRoot);
+        const profile = st.profile || {};
+        const includeBetaUpdates =
+          typeof profile.includeBetaUpdates === "boolean"
+            ? profile.includeBetaUpdates
+            : isBetaVersion(ENGINE_VERSION);
+        const autoSyncStudioPack = profile.autoSyncStudioPack !== false;
+        const updateState = readJsonSafe(path.join(activeRoot, ".coedit", "update_state.json"), {});
+        const syncState = readJsonSafe(path.join(activeRoot, ".coedit", "studio_sync_state.json"), {});
+        const packMarker = path.join(activeRoot, ".coedit", ".studio_pack_version");
+        const installedPackVersion = existsSync(packMarker)
+          ? readFileSync(packMarker, "utf8").trim()
+          : ENGINE_VERSION;
+        const skipStartupCheck =
+          process.env.COEDIT_ELECTRON_RUNTIME_TEST === "1" ||
+          process.env.COEDIT_ELECTRON_SMOKE === "1" ||
+          process.env.COEDIT_SKIP_STARTUP_UPDATE === "1";
+        sendJson(res, 200, {
+          ok: true,
+          currentVersion: ENGINE_VERSION,
+          platform: process.platform,
+          arch: process.arch,
+          includeBetaUpdates,
+          autoSyncStudioPack,
+          installedPackVersion,
+          skipStartupCheck,
+          updateState,
+          syncState,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/updates/check") {
+        const body = await readJsonBody(req);
+        const profile = readCoeditStateFiles(activeRoot).profile || {};
+        const includeBeta =
+          typeof body.includeBeta === "boolean"
+            ? body.includeBeta
+            : typeof profile.includeBetaUpdates === "boolean"
+            ? profile.includeBetaUpdates
+            : isBetaVersion(ENGINE_VERSION);
+        try {
+          const checkRes = await checkForAppUpdate({
+            coeditRoot: activeRoot,
+            currentVersion: ENGINE_VERSION,
+            includeBeta,
+          });
+          broadcast("updates.updated", { kind: "app_check", available: checkRes.available });
+          if (
+            checkRes.available?.autoDownload &&
+            body.autoDownloadIfImportant !== false &&
+            !orchestrator.hasBusySessions()
+          ) {
+            const dlPromise = downloadAndVerifyUpdate({
+              coeditRoot: activeRoot,
+              release: checkRes.available,
+            })
+              .then((dlRes) => {
+                broadcast("updates.updated", { kind: "app_downloaded", downloaded: dlRes.downloaded });
+                return dlRes;
+              })
+              .catch((err) => {
+                broadcast("updates.updated", { kind: "app_error", error: err?.message || "download_failed" });
+                return null;
+              });
+            if (body.waitDownload === true) {
+              const dlRes = await dlPromise;
+              sendJson(res, 200, { ...checkRes, downloaded: dlRes?.downloaded || null });
+              return;
+            }
+          }
+          sendJson(res, 200, checkRes);
+        } catch (err) {
+          await updateJsonStateLocked(activeRoot, "updates.mutex", "update_state.json", {}, (cur) => ({
+            ...(cur || {}),
+            lastCheckedAtMs: Date.now(),
+            lastError: err?.message || "update_check_failed",
+          })).catch(() => {});
+          sendJson(res, 502, { ok: false, error: err?.message || "update_check_failed" });
+        }
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/updates/download") {
+        const body = await readJsonBody(req);
+        const state = readJsonSafe(path.join(activeRoot, ".coedit", "update_state.json"), {});
+        const release = body.release || state.available;
+        if (!release) {
+          sendJson(res, 400, { ok: false, error: "no_available_update" });
+          return;
+        }
+        try {
+          const dlRes = await downloadAndVerifyUpdate({ coeditRoot: activeRoot, release });
+          broadcast("updates.updated", { kind: "app_downloaded", downloaded: dlRes.downloaded });
+          sendJson(res, 200, dlRes);
+        } catch (err) {
+          await updateJsonStateLocked(activeRoot, "updates.mutex", "update_state.json", {}, (cur) => ({
+            ...(cur || {}),
+            lastError: err?.message || "download_failed",
+          })).catch(() => {});
+          sendJson(res, 502, { ok: false, error: err?.message || "download_failed" });
+        }
+        return;
+      }
+
+      if (req.method === "POST" && (pathname === "/api/studio-sync/check" || pathname === "/api/studio-sync/apply")) {
+        const body = await readJsonBody(req);
+        const profile = readCoeditStateFiles(activeRoot).profile || {};
+        const isApplyRoute = pathname.endsWith("/apply");
+        const autoApply = isApplyRoute ? true : body.autoApply !== false && profile.autoSyncStudioPack !== false;
+        try {
+          const syncRes = await checkAndSyncStudioPack({
+            coeditRoot: activeRoot,
+            appVersion: ENGINE_VERSION,
+            releaseTag: String(body.releaseTag || "studio-pack-latest"),
+            manifestUrl: String(body.manifestUrl || ""),
+            autoApply,
+            force: Boolean(body.force),
+          });
+          if (syncRes.applied) {
+            invalidateDiscoveryCache(discoveryCache);
+            invalidateToolingCache(toolingCache);
+            if (syncRes.uvSyncNeeded) {
+              orchestrator.ensurePythonEnvironment({ force: true }).catch(() => {});
+            }
+            broadcast("tooling.updated", { studioPackSynced: syncRes.currentPackVersion });
+          }
+          broadcast("updates.updated", { kind: "studio_sync", sync: syncRes });
+          sendJson(res, 200, syncRes);
+        } catch (err) {
+          await updateJsonStateLocked(activeRoot, "studio_sync.mutex", "studio_sync_state.json", {}, (cur) => ({
+            ...(cur || {}),
+            lastCheckedAtMs: Date.now(),
+            lastError: err?.message || "studio_sync_failed",
+          })).catch(() => {});
+          sendJson(res, 502, { ok: false, error: err?.message || "studio_sync_failed" });
+        }
         return;
       }
 

@@ -21,6 +21,7 @@ const ICONS = {
     '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M9 9l3 3-3 3"/>',
   settings:
     '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
+  download: '<path d="M12 4v11M7 11l5 5 5-5"/><path d="M5 19h14"/>',
   refresh:
     '<path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M20 4v4h-4"/>',
   "chevron-right": '<path d="M9 6l6 6-6 6"/>',

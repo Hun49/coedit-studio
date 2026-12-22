@@ -83,6 +83,19 @@
 
           <nav id="projectList" class="project-list" aria-label="Projects and chat history"></nav>
 
+          <div id="updateBanner" class="update-banner hidden" role="status" aria-live="polite">
+            <div class="update-banner-head">
+              <span class="update-banner-badge" id="updateBannerBadge">UPDATE</span>
+              <button type="button" id="dismissUpdateBannerBtn" class="update-banner-close" aria-label="Dismiss update notice" title="Dismiss">×</button>
+            </div>
+            <div class="update-banner-title" id="updateBannerTitle">Update available</div>
+            <div class="update-banner-sub" id="updateBannerSub"></div>
+            <div class="update-banner-actions">
+              <button type="button" id="bannerPrimaryUpdateBtn" class="btn btn-primary btn-sm">Download</button>
+              <button type="button" id="bannerDetailsUpdateBtn" class="btn btn-ghost btn-sm">Updates</button>
+            </div>
+          </div>
+
           <div class="sidebar-dock">
             <button id="readinessPillBtn" class="dock-row readiness-row" title="Review apps & permissions">
               <span id="readinessDot" class="status-dot yellow"></span>
@@ -331,6 +344,10 @@
             <button type="button" class="settings-nav-item" data-settings-tab="workspace">
               <span class="nav-ico" data-ico="folder"></span><span>Workspace</span>
             </button>
+            <button type="button" class="settings-nav-item" data-settings-tab="updates">
+              <span class="nav-ico" data-ico="download"></span><span>Updates</span>
+              <span class="nav-meta update-nav-dot hidden" id="settingsUpdatesDot" aria-hidden="true"></span>
+            </button>
             <button type="button" class="settings-nav-item" data-settings-tab="about">
               <span class="nav-ico" data-ico="info"></span><span>Tour &amp; guide</span>
             </button>
@@ -501,6 +518,53 @@
                 <div class="settings-label">Workspace folder</div>
                 <div class="settings-path mono" id="workspacePath">—</div>
                 <button id="changeWorkspaceBtn" class="btn btn-secondary btn-sm">Change workspace folder…</button>
+              </div>
+            </section>
+
+            <!-- Updates & Sync -->
+            <section class="settings-pane hidden" data-settings-pane="updates">
+              <div class="settings-pane-head">
+                <div>
+                  <h3 class="settings-pane-title">Updates &amp; sync</h3>
+                  <p class="settings-pane-desc">App installers from GitHub Releases (SHA-256 verified, unsigned) and live skills / MCP updates.</p>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-label-row">
+                  <span class="settings-label">App version &amp; releases</span>
+                  <span class="consent-status off" id="appUpdateBadge">UP TO DATE</span>
+                </div>
+                <div class="settings-hint" id="appUpdateStatusText">Checking update status…</div>
+                <div class="update-actions-row">
+                  <button type="button" id="checkUpdatesBtn" class="btn btn-secondary btn-sm">Check for updates</button>
+                  <button type="button" id="applyAppUpdateBtn" class="btn btn-primary btn-sm hidden">Download update</button>
+                </div>
+                <div class="settings-divider"></div>
+                <label class="settings-toggle-row">
+                  <span>
+                    <span class="settings-label">Include beta releases</span>
+                    <span class="settings-hint">Receive pre-release <code>-beta</code> builds in addition to main releases.</span>
+                  </span>
+                  <span class="switch"><input type="checkbox" id="includeBetaToggle" /><span class="switch-track"></span></span>
+                </label>
+              </div>
+              <div class="settings-card">
+                <div class="settings-label-row">
+                  <span class="settings-label">Skills &amp; MCP auto-sync</span>
+                  <span class="consent-status off" id="studioSyncBadge">STANDBY</span>
+                </div>
+                <div class="settings-hint" id="studioSyncStatusText">Keeps built-in skills, MCP definitions, and presets synced without reinstalling the app.</div>
+                <div class="update-actions-row">
+                  <button type="button" id="syncStudioPackBtn" class="btn btn-secondary btn-sm">Sync skills &amp; MCPs</button>
+                </div>
+                <div class="settings-divider"></div>
+                <label class="settings-toggle-row">
+                  <span>
+                    <span class="settings-label">Auto-sync on launch</span>
+                    <span class="settings-hint">Preserves your projects, custom MCP servers, and API keys while updating first-party skills and built-in tools.</span>
+                  </span>
+                  <span class="switch"><input type="checkbox" id="autoSyncStudioToggle" checked /><span class="switch-track"></span></span>
+                </label>
               </div>
             </section>
 

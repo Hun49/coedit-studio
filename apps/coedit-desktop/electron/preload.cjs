@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("coeditDesktop", {
   },
   revealInFolder: (absPath) => ipcRenderer.invoke("coedit:reveal-path", absPath),
   openPath: (absPath) => ipcRenderer.invoke("coedit:open-path", absPath),
+  installUpdate: (absPath) => ipcRenderer.invoke("coedit:install-update", absPath),
   copyText: (text) => ipcRenderer.invoke("coedit:copy-text", String(text || "")),
   windowControls: {
     minimize: () => ipcRenderer.invoke("coedit:win-minimize"),

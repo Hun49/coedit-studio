@@ -254,6 +254,30 @@ export class CoEditClient {
     });
   }
 
+  getUpdateStatus() {
+    return this._request("GET", "/api/updates/status");
+  }
+
+  checkUpdates({ includeBeta, autoDownloadIfImportant = true, waitDownload = false } = {}) {
+    return this._request("POST", "/api/updates/check", {
+      ...(typeof includeBeta === "boolean" ? { includeBeta } : {}),
+      autoDownloadIfImportant,
+      waitDownload,
+    });
+  }
+
+  downloadUpdate(release = null) {
+    return this._request("POST", "/api/updates/download", release ? { release } : {});
+  }
+
+  checkStudioSync({ autoApply = true, force = false } = {}) {
+    return this._request("POST", "/api/studio-sync/check", { autoApply, force });
+  }
+
+  applyStudioSync({ force = false } = {}) {
+    return this._request("POST", "/api/studio-sync/apply", { force });
+  }
+
   runShell(slug, command) {
     return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/shell`, { command });
   }

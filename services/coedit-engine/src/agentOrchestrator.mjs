@@ -74,6 +74,13 @@ export class AgentOrchestrator {
     };
   }
 
+  hasBusySessions() {
+    for (const sess of this.sessions.values()) {
+      if (sess?.busy) return true;
+    }
+    return false;
+  }
+
   _getProfile() {
     const profilePath = path.join(this.coeditRoot, ".coedit", "workspace_profile.json");
     if (!existsSync(profilePath)) return {};
@@ -942,13 +949,13 @@ export class AgentOrchestrator {
     }
   }
 
-  ensurePythonEnvironment() {
-    if (this._venvSyncPromise) return this._venvSyncPromise;
+  ensurePythonEnvironment({ force = false } = {}) {
+    if (!force && this._venvSyncPromise) return this._venvSyncPromise;
     const isWin = process.platform === "win32";
     const venvPy = isWin
       ? path.join(this.coeditRoot, ".venv", "Scripts", "python.exe")
       : path.join(this.coeditRoot, ".venv", "bin", "python");
-    if (existsSync(venvPy) || !existsSync(path.join(this.coeditRoot, "pyproject.toml"))) {
+    if ((!force && existsSync(venvPy)) || !existsSync(path.join(this.coeditRoot, "pyproject.toml"))) {
       return Promise.resolve({ ok: true, alreadyReady: true });
     }
     const env = buildAugmentedEnv({ COEDIT_ROOT: this.coeditRoot }, this.coeditRoot);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -7,6 +8,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { CoEditClient } from "../packages/coedit-client/src/index.mjs";
+import { findBinary } from "../services/coedit-engine/src/envPath.mjs";
 import {
   buildAuthoritativeAgentJson,
   enforceReplyGrounding,
@@ -148,6 +150,18 @@ test("LocalLlmManager strips <think> blocks, validates local JSON server, and ho
       false
     );
 
+    const noLlmTurn = await mediateUserTurn({
+      coeditRoot: tmp,
+      bundleRoot: REPO_ROOT,
+      slug: "demo",
+      userMsg: "make something cool",
+      detail: { slug: "demo", files: { inputs: [] } },
+      brainConfig: { brainMode: "gemini" },
+      env: {},
+    });
+    assert.equal(noLlmTurn.brainUnavailable, true);
+    assert.equal(noLlmTurn.decision.action, "handoff_raw");
+
     const card = readBrainStateCard(tmp, "demo");
     assert.equal(card.recent_turns.length, 1);
   } finally {
@@ -202,11 +216,70 @@ test("Brain 2.0 middleman HTTP API, Two-Tier live thinking events, Fast-Lane HTM
     return child;
   };
 
+  const mockE2eBrain = http.createServer(async (req, res) => {
+    let bodyStr = "";
+    for await (const c of req) bodyStr += c;
+    const body = JSON.parse(bodyStr || "{}");
+    const usr = String(body.messages?.[body.messages.length - 1]?.content || "");
+    let parsed = {};
+    try {
+      const idx = usr.indexOf("{");
+      if (idx >= 0) parsed = JSON.parse(usr.slice(idx));
+    } catch {}
+    let payload = {};
+    if (usr.startsWith("<task:think>")) {
+      payload = {
+        pulse: "Checking source clip and preparing 9:16 edit…",
+        thinking_title: "Analyzing video clip",
+        steps: ["Probing media streams", "Preparing vertical 9:16 workflow"],
+        why: "CoEdit Brain 2.1 selected coedit-media-ffmpeg for a clean 9:16 edit.",
+      };
+    } else if (usr.startsWith("<task:reply>")) {
+      payload = {
+        reply_template: "error_explain",
+        summary: "The clip container appears truncated (missing moov atom). Re-save or export a clean copy and try again.",
+        next_choices: ["Retry with clean file"],
+        next_card: null,
+      };
+    } else {
+      const msg = String(parsed?.input?.user_msg || "");
+      payload = msg.includes("make something cool") && !msg.includes("tiktok")
+        ? {
+            action: "ask_user",
+            workflow: "other",
+            skills: ["coedit-vision-director"],
+            tools: ["check_task_requirements"],
+            clarify_question: "What kind of video or visual are we making?",
+            choices: ["Vertical Short (9:16)", "YouTube Thumbnail (16:9)"],
+            card: null,
+            template_id: null,
+            preset_id: null,
+            agent_brief: "",
+          }
+        : {
+            action: "dispatch_agent",
+            workflow: "video_edit",
+            skills: ["coedit-media-ffmpeg", "coedit-visual-qa"],
+            tools: ["probe_media", "trim_concat_and_reframe", "inspect_video_qc"],
+            clarify_question: null,
+            choices: [],
+            card: null,
+            template_id: null,
+            preset_id: null,
+            agent_brief: "Reframe to 9:16 TikTok edit and verify output with Vision QA.",
+          };
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }));
+  });
+  await new Promise((r) => mockE2eBrain.listen(0, "127.0.0.1", r));
+
   const engine = await createCoeditEngine({
     coeditRoot: tmpRoot,
     port: 0,
     token: "brain2-test-token",
     spawnFn: fakeSpawn,
+    mockBrainUrl: `http://127.0.0.1:${mockE2eBrain.address().port}`,
   });
   const client = new CoEditClient({ baseUrl: engine.url, token: "brain2-test-token" });
   const events = [];
@@ -233,7 +306,7 @@ test("Brain 2.0 middleman HTTP API, Two-Tier live thinking events, Fast-Lane HTM
     assert.ok(clarifyRes.decision.choices.length >= 2);
 
     // Simulate active turn receiving brain.thinking + translated plain error
-    await client.sendBrainTurn(slug, { prompt: "make a 9:16 tiktok edit for this", driver: "agy" });
+    await client.sendBrainTurn(slug, { prompt: "make a 9:16 tiktok edit for this", driver: "agy", skipPlan: true });
 
     const deadline = Date.now() + 4000;
     while (!events.some((e) => e.ev === "agent.result" && e.d.slug === slug) && Date.now() < deadline) {
@@ -296,6 +369,7 @@ test("Brain 2.0 middleman HTTP API, Two-Tier live thinking events, Fast-Lane HTM
   } finally {
     client.disconnectEvents();
     await engine.close();
+    await new Promise((r) => mockE2eBrain.close(r));
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
@@ -397,25 +471,36 @@ test("Brain 2.1 <task:plan>, <task:tool_call> Python bridge dispatch, brainCard 
           };
         }
       } else if (usr.startsWith("<task:reply>") || sys.includes("<task:reply>")) {
-        payload = {
-          summary: "The encoder hit a truncated clip format — convert or try a clean source file.",
-          reply_template: "error_explain",
-          next_choices: ["Try clean export", "Switch to thumbnail"],
-          next_card: {
-            title: "Next Creative Step",
-            fields: [
-              {
-                id: "next_format",
-                label: "Pick how to recover",
-                kind: "chips",
-                options: [
-                  { value: "thumb_16x9", label: "YouTube Thumbnail (16:9)" },
-                  { value: "reel_9x16", label: "Vertical Reel (9:16)" },
-                ],
-              },
-            ],
-          },
-        };
+        const aj = parsedUsr?.input?.agent_json || {};
+        if (aj.status === "preview_ready") {
+          const pf = aj.preview_files?.[0] || "preview/poster.png";
+          payload = {
+            summary: `Your preview poster is ready at ${pf}. Review it before rendering the final pass.`,
+            reply_template: "success_preview",
+            next_choices: ["Approve Final", "Tweak Style"],
+            next_card: null,
+          };
+        } else {
+          payload = {
+            summary: "The encoder hit a truncated clip format — convert or try a clean source file.",
+            reply_template: "error_explain",
+            next_choices: ["Try clean export", "Switch to thumbnail"],
+            next_card: {
+              title: "Next Creative Step",
+              fields: [
+                {
+                  id: "next_format",
+                  label: "Pick how to recover",
+                  kind: "chips",
+                  options: [
+                    { value: "thumb_16x9", label: "YouTube Thumbnail (16:9)" },
+                    { value: "reel_9x16", label: "Vertical Reel (9:16)" },
+                  ],
+                },
+              ],
+            },
+          };
+        }
       } else {
         // <task:route>
         if (userGoalStr.includes("make something cool") && !userGoalStr.includes("format:")) {
@@ -573,13 +658,24 @@ test("Brain 2.1 <task:plan>, <task:tool_call> Python bridge dispatch, brainCard 
     const p1 = await client.createProject({ prompt: "make something cool" });
     const s1 = p1.project.slug;
 
+    // By default, vague prompts ask follow-ups naturally in chat without forcing setup cards
     const r1 = await client.sendBrainTurn(s1, {
       prompt: "make something cool",
       fromFreshTurn: true,
     });
     assert.equal(r1.mode, "clarify");
-    assert.equal(r1.message?.brainCard?.title, "Quick Creative Pick");
-    assert.equal(r1.message?.brainCard?.fields?.length, 2);
+    assert.equal(r1.message?.brainCard || null, null);
+    assert.equal((r1.message?.clarifyChoices || []).length, 0);
+
+    // Explicit allowCards preserves structured brainCard widget when requested
+    const r1Card = await client.sendBrainTurn(s1, {
+      prompt: "make something cool",
+      fromFreshTurn: true,
+      allowCards: true,
+    });
+    assert.equal(r1Card.mode, "clarify");
+    assert.equal(r1Card.message?.brainCard?.title, "Quick Creative Pick");
+    assert.equal(r1Card.message?.brainCard?.fields?.length, 2);
 
     const r2 = await client.sendBrainTurn(s1, {
       prompt: "format: poster; vibe: editorial",
@@ -633,6 +729,398 @@ test("Brain 2.1 <task:plan>, <task:tool_call> Python bridge dispatch, brainCard 
     try { await engine?.close?.(); } catch {}
     try { llmSrv.closeAllConnections?.(); } catch {}
     await new Promise((r) => llmSrv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("CoEdit AI conversational chat, Vision Director dialogue, and CLI technical consult escalation", async () => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "coedit-chat-consult-"));
+  mkdirSync(path.join(tmpRoot, ".coedit"), { recursive: true });
+  mkdirSync(path.join(tmpRoot, "projects"), { recursive: true });
+
+  const cliCaptured = [];
+  const fakeCliSpawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      child.killed = true;
+      return true;
+    };
+    let inBuf = "";
+    child.stdin.on("data", (chunk) => {
+      inBuf += chunk.toString("utf8");
+      if (inBuf.includes("\n")) {
+        const line = inBuf.trim();
+        inBuf = "";
+        cliCaptured.push(line);
+        process.nextTick(() => {
+          child.stdout.write(
+            JSON.stringify({
+              event: "result",
+              result: {
+                status: "SUCCESS",
+                response: "Checked services/coedit-engine/src/server.mjs:320 — OPTIONS returns 403 when req.headers.origin fails isAllowedLocalOrigin().",
+                conversation_id: "consult-conv-1",
+              },
+            }) + "\n"
+          );
+        });
+      }
+    });
+    return child;
+  };
+
+  const brainMock = http.createServer(async (req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    if (req.url === "/v1/chat/completions") {
+      let bodyStr = "";
+      for await (const c of req) bodyStr += c;
+      const body = JSON.parse(bodyStr || "{}");
+      const sys = String(body.messages?.[0]?.content || "");
+      const usr = String(body.messages?.[body.messages.length - 1]?.content || "");
+
+      let content = "";
+      if (sys.includes("<task:converse_classify>")) {
+        if (usr.includes("server.mjs")) {
+          content = JSON.stringify({ mode: "consult_agent", needs_agent: true });
+        } else if (usr.includes("thumbnail") || usr.includes("make a dark")) {
+          content = JSON.stringify({ mode: "creative", needs_agent: false });
+        } else {
+          content = JSON.stringify({ mode: "chat", needs_agent: false });
+        }
+      } else if (sys.includes("relaying a technical answer")) {
+        content =
+          "I checked with your CLI agent: in services/coedit-engine/src/server.mjs:320, OPTIONS requests return 403 whenever the request Origin is not an allowed loopback origin.";
+      } else if (usr.startsWith("<task:plan>")) {
+        content = JSON.stringify({
+          title: "Dark YouTube Thumbnail",
+          hook: "Bold 3-word contrast",
+          summary: "Clean dark 16:9 YouTube thumbnail.",
+          script: ["Subject centered", "Bold top hook text"],
+          steps: ["Render thumbnail", "Vision QA"],
+          route: "direct",
+          recipe: { kind: "thumbnail", titleText: "COEDIT AI", aspect: "16:9", mood: "dark" },
+        });
+      } else if (usr.startsWith("<task:route>")) {
+        content = JSON.stringify({
+          action: "dispatch_agent",
+          workflow: "image_thumbnail",
+          skills: ["coedit-image-design"],
+          tools: ["create_thumbnail_or_poster", "inspect_image_metrics"],
+          clarify_question: null,
+          choices: [],
+          card: null,
+          template_id: null,
+          preset_id: null,
+          agent_brief: "Design a clean dark 16:9 YouTube thumbnail.",
+        });
+      } else if (usr.includes("aspect ratio")) {
+        content = "Use 9:16 vertical (1080x1920) for TikTok so it fills mobile screens cleanly.";
+      } else {
+        content = "Hey! I'm CoEdit AI — what are we creating or figuring out today?";
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => brainMock.listen(0, "127.0.0.1", r));
+
+  const engine = await createCoeditEngine({
+    coeditRoot: tmpRoot,
+    port: 0,
+    spawnFn: fakeCliSpawn,
+    mockBrainUrl: `http://127.0.0.1:${brainMock.address().port}`,
+  });
+  const client = new CoEditClient({ baseUrl: engine.url, token: engine.token });
+  const events = [];
+  client.onAny((ev) => events.push(ev));
+  const wsOpen = new Promise((r) => client.on("ws.open", r));
+  client.connectEvents();
+  await wsOpen;
+
+  try {
+    // 1. Greeting & easy creative Q&A happen naturally in chat with 0 CLI spawns & 0 cards
+    const pChat = await client.createProject({ prompt: "hey" });
+    const slug = pChat.project.slug;
+
+    const greetRes = await client.sendBrainTurn(slug, { prompt: "hey", fromFreshTurn: true });
+    assert.equal(greetRes.mode, "chat");
+    assert.match(greetRes.message?.content || "", /Hey!.*CoEdit AI/);
+    assert.equal(greetRes.message?.brainCard || null, null);
+    assert.equal((greetRes.message?.clarifyChoices || []).length, 0);
+    assert.equal(cliCaptured.length, 0);
+
+    const easyRes = await client.sendBrainTurn(slug, { prompt: "what aspect ratio should I use for TikTok?" });
+    assert.equal(easyRes.mode, "chat");
+    assert.match(easyRes.message?.content || "", /9:16 vertical/);
+    assert.equal(cliCaptured.length, 0);
+
+    // 2. Technical question escalates to user's CLI agent & relays findings clearly back into chat
+    const consultRes = await client.sendBrainTurn(slug, {
+      prompt: "why does services/coedit-engine/src/server.mjs return 403 on OPTIONS?",
+    });
+    assert.equal(consultRes.mode, "consult_agent");
+    assert.equal(consultRes.consult, true);
+
+    const waitDeadline = Date.now() + 4000;
+    while (!events.some((e) => e.event === "agent.result" && e.data?.slug === slug) && Date.now() < waitDeadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(cliCaptured.length, 1);
+    assert.match(cliCaptured[0], /CoEdit AI Technical Consultation/);
+
+    const detailAfterConsult = await client.getProject(slug);
+    // Greeting project title promoted cleanly + user bubble stayed clean
+    assert.notEqual(detailAfterConsult.project.title.toLowerCase(), "hey");
+    const userConsultMsg = detailAfterConsult.project.messages.find((m) => m.role === "user" && m.content.includes("server.mjs"));
+    assert.ok(userConsultMsg);
+    assert.doesNotMatch(userConsultMsg.content, /CoEdit AI Technical Consultation/);
+
+    const mediatedReply = detailAfterConsult.project.messages.find((m) => m.role === "assistant" && m.brainSummary?.includes("403"));
+    assert.ok(mediatedReply, JSON.stringify(detailAfterConsult.project.messages));
+    assert.match(mediatedReply.rawContent || "", /isAllowedLocalOrigin/);
+    assert.equal(existsSync(path.join(tmpRoot, "projects", slug, "brief.json")), false, "Technical consult must not generate fake creative briefs");
+  } finally {
+    client.disconnectEvents();
+    await engine.close();
+    await new Promise((r) => brainMock.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Background media ingest runs automatically on upload and middleman chat bank + living memory drive multi-turn pivots", async (t) => {
+  const ffmpeg = findBinary(["ffmpeg", "ffmpeg.exe"]);
+  if (!ffmpeg) {
+    t.skip("ffmpeg binary required for background ingest integration test");
+    return;
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "coedit-ingest-bank-"));
+  mkdirSync(path.join(tmpRoot, ".coedit"), { recursive: true });
+  mkdirSync(path.join(tmpRoot, "projects"), { recursive: true });
+
+  const sampleMp4 = path.join(tmpRoot, "sample_clip.mp4");
+  execFileSync(ffmpeg, [
+    "-y",
+    "-f", "lavfi", "-i", "color=c=steelblue:s=640x360:d=1.2:r=24",
+    "-f", "lavfi", "-i", "sine=frequency=520:duration=1.2:sample_rate=48000",
+    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+    sampleMp4,
+  ]);
+
+  const capturedChatPrompts = [];
+  const capturedCliPrompts = [];
+  const fakeCliSpawn = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      child.killed = true;
+      return true;
+    };
+    let buf = "";
+    child.stdin.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      if (buf.includes("\n")) {
+        const line = buf.trim();
+        buf = "";
+        capturedCliPrompts.push(line);
+        process.nextTick(() => {
+          child.stdout.write(
+            JSON.stringify({
+              event: "result",
+              result: {
+                status: "SUCCESS",
+                response: "Recommend 3-beat animated callouts synced to sample_clip_audio.m4a with warm-gold palette and clean bottom safe margins.",
+                conversation_id: "design-conv-1",
+              },
+            }) + "\n"
+          );
+        });
+      }
+    });
+    return child;
+  };
+
+  const brainMock = http.createServer(async (req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    if (req.url === "/v1/chat/completions") {
+      let bodyStr = "";
+      for await (const c of req) bodyStr += c;
+      const body = JSON.parse(bodyStr || "{}");
+      const sys = String(body.messages?.[0]?.content || "");
+      const usr = String(body.messages?.[body.messages.length - 1]?.content || "");
+
+      let content = "";
+      if (sys.includes("<task:converse_classify>")) {
+        const latest = usr.split("Latest user message:").pop() || usr;
+        if (latest.includes("how should we pace")) {
+          content = JSON.stringify({ mode: "consult_agent", needs_agent: true });
+        } else if (latest.includes("build a 9:16")) {
+          content = JSON.stringify({ mode: "creative", needs_agent: false });
+        } else {
+          content = JSON.stringify({ mode: "chat", needs_agent: false });
+        }
+      } else if (sys.includes("You are CoEdit AI — CoEdit Studio's warm, helpful AI middleman.")) {
+        capturedChatPrompts.push({ sys, usr });
+        if (usr.includes("warm gold")) {
+          content = "Got it — switched to Warm Gold with captions off. Want to adjust anything else before planning?";
+        } else {
+          content = "Try chapter_reel_9x16 in Warm Gold or launch_card_9x16 in Kinetic Dark depending on the vibe.";
+        }
+      } else if (sys.includes("relaying a technical answer")) {
+        content =
+          "Checked with your agent: aim for 3 tight beat-synced chapters over sample_clip_audio.m4a using Warm Gold accents.";
+      } else if (usr.startsWith("<task:plan>")) {
+        content = JSON.stringify({
+          title: "Warm Gold Beat Reel",
+          hook: "Sharp launch reveal",
+          summary: "9:16 warm gold reel with captions removed.",
+          script: ["Cut 1 on beat", "Chapter callout", "Closing card"],
+          steps: ["Render preview", "Vision QA"],
+          route: "cli_agent",
+        });
+      } else if (usr.startsWith("<task:route>")) {
+        content = JSON.stringify({
+          action: "dispatch_agent",
+          workflow: "video_edit",
+          skills: ["coedit-media-ffmpeg", "coedit-visual-qa"],
+          tools: ["auto_cut_to_beats", "inspect_video_qc"],
+          clarify_question: null,
+          choices: [],
+          card: null,
+          template_id: "chapter_reel_9x16",
+          preset_id: "warm-gold",
+          agent_brief: "Build a 9:16 Warm Gold reel without subtitles using extracted clip audio.",
+        });
+      } else {
+        content = JSON.stringify({ ok: true });
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => brainMock.listen(0, "127.0.0.1", r));
+
+  const engine = await createCoeditEngine({
+    coeditRoot: tmpRoot,
+    port: 0,
+    spawnFn: fakeCliSpawn,
+    mockBrainUrl: `http://127.0.0.1:${brainMock.address().port}`,
+  });
+  const client = new CoEditClient({ baseUrl: engine.url, token: engine.token });
+  const events = [];
+  client.onAny((ev) => events.push(ev));
+  const wsOpen = new Promise((r) => client.on("ws.open", r));
+  client.connectEvents();
+  await wsOpen;
+
+  try {
+    const chatBank = brainSvc.loadChatBank(process.cwd());
+    assert.ok(Array.isArray(chatBank?.categories?.pivot_acknowledged));
+    assert.ok(collectStudioPackEntries(process.cwd()).some((e) => e.relPath === "presets/chat_bank.json"));
+
+    const created = await client.createProject({ prompt: "Launch promo" });
+    const slug = created.project.slug;
+
+    const form = new FormData();
+    form.append("file", new Blob([readFileSync(sampleMp4)], { type: "video/mp4" }), "sample_clip.mp4");
+    const upRes = await fetch(`${engine.url}/api/projects/${slug}/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${engine.token}` },
+      body: form,
+    });
+    assert.equal(upRes.status, 200);
+
+    // Wait for background ingest to finish populating media_manifest.json
+    let manifestDoc = null;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const mRes = await client.getMediaManifest(slug);
+      if (mRes?.manifest?.status === "ready" && mRes.manifest.items?.length === 1) {
+        manifestDoc = mRes.manifest;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    assert.ok(manifestDoc, "Background ingest should populate media_manifest.json");
+    const item = manifestDoc.items[0];
+    assert.equal(item.audioPath, "working/ingest/sample_clip_audio.m4a");
+    assert.equal(item.waveformPng, "working/ingest/sample_clip_waveform.png");
+    assert.equal(item.cutsPng, "working/ingest/sample_clip_cuts.png");
+    assert.equal(existsSync(path.join(tmpRoot, "projects", slug, item.audioPath)), true);
+    assert.equal(existsSync(path.join(tmpRoot, "projects", slug, item.waveformPng)), true);
+    assert.equal(existsSync(path.join(tmpRoot, "projects", slug, item.cutsPng)), true);
+    assert.equal(item.proxyStatus, "skipped_small");
+    assert.ok(["ready", "not_installed", "silent"].includes(item.captionsStatus));
+
+    // 1. Style/template chat keeps exploring using curated bank + ingested facts + 0 CLI calls
+    const t1 = await client.sendBrainTurn(slug, { prompt: "what styles or templates do we have?" });
+    assert.equal(t1.mode, "chat");
+    assert.equal(capturedCliPrompts.length, 0);
+    assert.ok(capturedChatPrompts.some((p) => p.sys.includes("Reply Bank Starters") && p.sys.includes("sample_clip.mp4")));
+
+    // 2. Mid-chat pivot updates living brain_state.json preferences smoothly without premature form cards
+    const t2 = await client.sendBrainTurn(slug, { prompt: "actually switch to warm gold and remove captions" });
+    assert.equal(t2.mode, "chat");
+    assert.equal(t2.preferences?.presetId, "warm-gold");
+    assert.equal(t2.preferences?.captionsKeep, false);
+    const bs = readBrainStateCard(tmpRoot, slug);
+    assert.equal(bs.locked_preferences?.mood, "warm-gold");
+    assert.equal(bs.locked_preferences?.captionsKeep, false);
+
+    // 3. Deep design question escalates to CLI agent with working/ingest summary + living prefs
+    const t3 = await client.sendBrainTurn(slug, {
+      prompt: "how should we pace animated callouts and beat cuts for our launch story?",
+    });
+    assert.equal(t3.mode, "consult_agent");
+    const waitConsult = Date.now() + 5000;
+    while (!events.some((e) => e.event === "agent.result" && e.data?.slug === slug) && Date.now() < waitConsult) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(capturedCliPrompts.length, 1);
+    assert.match(capturedCliPrompts[0], /sample_clip_audio\.m4a/);
+    assert.match(capturedCliPrompts[0], /warm-gold/);
+
+    // 4. Ready to plan carries living preferences forward into intake & execution packet
+    const t4 = await client.sendBrainTurn(slug, { prompt: "let's build a 9:16 launch reel now", fromFreshTurn: true });
+    assert.equal(t4.mode, "plan");
+    assert.equal(t4.intake?.answers?.mood, "warm-gold");
+    assert.equal(t4.intake?.answers?.captionsKeep, false);
+
+    const pktRes = await fetch(`${engine.url}/api/projects/${slug}/packet`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${engine.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }).then((r) => r.json());
+    assert.equal(pktRes.ok, true);
+    assert.equal(pktRes.packet.preprocessedMedia.length, 1);
+    assert.equal(pktRes.packet.brief.presetId, "warm-gold");
+    assert.equal(pktRes.packet.brief.captionsKeep, false);
+  } finally {
+    client.disconnectEvents();
+    await engine.close();
+    await new Promise((r) => brainMock.close(r));
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

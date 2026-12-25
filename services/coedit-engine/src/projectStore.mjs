@@ -531,11 +531,28 @@ export async function createProject(coeditRoot, { name = "", prompt = "", unique
   return getProjectDetail(coeditRoot, unique);
 }
 
+async function readIngestManifestAsync(projDir) {
+  const workingDir = path.join(projDir, "working");
+  const ingestDir = path.join(workingDir, "ingest");
+  const manifestPath = path.join(ingestDir, "media_manifest.json");
+  if (isSymlinkPath(workingDir) || isSymlinkPath(ingestDir) || isSymlinkPath(manifestPath)) {
+    return null;
+  }
+  try {
+    const realManifest = realpathSync(manifestPath);
+    if (!realManifest.startsWith(projDir + path.sep)) return null;
+    return await readJsonFileAsync(realManifest, null);
+  } catch {
+    return null;
+  }
+}
+
 export async function getProjectTurnContext(coeditRoot, slug) {
   const projectInfo = resolveProjectDir(coeditRoot, slug);
   if (!projectInfo) return null;
   const projDir = projectInfo.projDir;
-  const [state, inputs] = await Promise.all([
+  const brainStatePath = safeFsPath(projDir, "brain_state.json");
+  const [state, inputs, brainState, mediaManifest] = await Promise.all([
     readJsonFileAsync(path.join(projDir, "project.json"), {
       slug,
       title: slug,
@@ -543,8 +560,10 @@ export async function getProjectTurnContext(coeditRoot, slug) {
       history: [],
     }),
     listBucketFilesAsync(projDir, "inputs"),
+    brainStatePath ? readJsonFileAsync(brainStatePath, null) : Promise.resolve(null),
+    readIngestManifestAsync(projDir),
   ]);
-  return { slug, projectDir: projDir, state, inputs };
+  return { slug, projectDir: projDir, state, inputs, brainState, mediaManifest };
 }
 
 export async function getProjectDetail(coeditRoot, slug) {
@@ -561,7 +580,7 @@ export async function getProjectDetail(coeditRoot, slug) {
   const messagesPath = safeFsPath(projDir, "messages.json");
   const qaReportPath = safeFsPath(projDir, "qa-report.md");
   if (!pjsonPath || !messagesPath) return null;
-  const [state, brief, intake, plan, executionPacket, brainState, messagesDoc, qaReport, inputs, working, preview, outputs] = await Promise.all([
+  const [state, brief, intake, plan, executionPacket, brainState, mediaManifest, messagesDoc, qaReport, inputs, working, preview, outputs] = await Promise.all([
     readJsonFileAsync(pjsonPath, {
       slug,
       title: slug,
@@ -573,6 +592,7 @@ export async function getProjectDetail(coeditRoot, slug) {
     planPath ? readJsonFileAsync(planPath, null) : Promise.resolve(null),
     packetPath ? readJsonFileAsync(packetPath, null) : Promise.resolve(null),
     brainStatePath ? readJsonFileAsync(brainStatePath, null) : Promise.resolve(null),
+    readIngestManifestAsync(projDir),
     readJsonFileAsync(messagesPath, { slug, messages: [] }),
     qaReportPath ? readFile(qaReportPath, "utf8").catch(() => "") : Promise.resolve(""),
     listBucketFilesAsync(projDir, "inputs"),
@@ -591,6 +611,7 @@ export async function getProjectDetail(coeditRoot, slug) {
     plan,
     executionPacket,
     brainState,
+    mediaManifest,
     qaReport,
     messages: Array.isArray(messagesDoc.messages) ? messagesDoc.messages : [],
     files: {

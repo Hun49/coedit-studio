@@ -101,6 +101,8 @@ const WORKER_SCRIPT = [
   "                'auto_cut_to_beats': ('coedit_media.server', 'auto_cut_to_beats'),",
   "                'mix_audio_duck_normalize': ('coedit_media.server', 'mix_audio_duck_normalize'),",
   "                'create_thumbnail_or_poster': ('coedit_media.server', 'create_thumbnail_or_poster'),",
+  "                'create_media_proxy': ('coedit_media.server', 'create_media_proxy'),",
+  "                'extract_audio_from_media': ('coedit_media.server', 'extract_audio_from_media'),",
   "                'transcribe_captions': ('coedit_media.server', 'transcribe_captions'),",
   "                'export_timeline_interchange': ('coedit_media.server', 'export_timeline_interchange'),",
   "                'inspect_video_qc': ('coedit_vision.server', 'inspect_video_qc'),",

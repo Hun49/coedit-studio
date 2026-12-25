@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -100,17 +101,131 @@ function saveWorkspacePreference(workspaceRoot) {
 
 let mainWindow = null;
 let engineInstance = null;
+let runtimeTestMockSrv = null;
+
+async function startRuntimeTestBrainServer() {
+  if (runtimeTestMockSrv) return runtimeTestMockSrv;
+  const srv = http.createServer(async (req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    if (req.url === "/v1/chat/completions") {
+      let bodyStr = "";
+      for await (const ch of req) bodyStr += ch;
+      const body = JSON.parse(bodyStr || "{}");
+      const usr = String(body.messages?.[body.messages.length - 1]?.content || "");
+      let parsed = {};
+      try {
+        const idx = usr.indexOf("{");
+        if (idx >= 0) parsed = JSON.parse(usr.slice(idx));
+      } catch {}
+      const slug = String(parsed?.input?.slug || "project");
+      let payload = {};
+      if (usr.startsWith("<task:plan>")) {
+        payload = {
+          workflow: "image_thumbnail",
+          reasoning: "Render crisp 16:9 thumbnail with Pillow and verify Vision QA metrics.",
+          title: "Clean YouTube Thumbnail",
+          hook: "Bold focal thumbnail contrast",
+          summary: "Render crisp 16:9 thumbnail and run automated image QA.",
+          script: ["Generate crisp dark thumbnail", "Run visual QC check"],
+          steps: ["Generate thumbnail visual", "Run visual QC check"],
+          route: "direct",
+          tool_calls: [
+            {
+              name: "create_thumbnail_or_poster",
+              args: {
+                output_path: `projects/${slug}/outputs/${slug}-final.png`,
+                width: 1280,
+                height: 720,
+                bg_color: "#111827",
+                title_text: "COEDIT STUDIO",
+                subtitle_text: "Clean studio design",
+                accent_color: "#38BDF8",
+              },
+            },
+            {
+              name: "inspect_image_metrics",
+              args: { image_path: `projects/${slug}/outputs/${slug}-final.png` },
+            },
+          ],
+        };
+      } else if (usr.startsWith("<task:reply>")) {
+        const aj = parsed?.input?.agent_json || {};
+        const outFile = aj.output_files?.[0] || aj.preview_files?.[0] || "";
+        payload = {
+          reply_template: aj.status === "delivered" ? "success_final" : "success_preview",
+          summary: outFile ? `Your thumbnail is ready at ${outFile} and passed visual checks.` : "Completed your visual cleanly.",
+          next_choices: ["Open", "Make Another"],
+          next_card: null,
+        };
+      } else if (usr.startsWith("<task:think>")) {
+        payload = {
+          pulse: "Rendering crisp thumbnail and verifying metrics…",
+          thinking_title: "Generating thumbnail",
+          steps: ["Creating 1280x720 composition", "Running Vision QA check"],
+          why: "Building directly with Brain 2.1 model tool calls before Vision QA.",
+        };
+      } else {
+        payload = {
+          workflow: "image_thumbnail",
+          skills: ["coedit-image-design"],
+          tools: ["create_thumbnail_or_poster", "inspect_image_metrics"],
+          fast_lane: false,
+          action: "dispatch_agent",
+          clarify_question: null,
+          choices: [],
+          card: null,
+          template_id: null,
+          preset_id: null,
+          agent_brief: "Create a clean 16:9 YouTube thumbnail and verify with Vision QA.",
+          reason: "Thumbnail task maps directly to image design tool chain.",
+        };
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  runtimeTestMockSrv = srv;
+  return srv;
+}
+
+async function closeEngineAndMocks() {
+  if (engineInstance) {
+    await engineInstance.close();
+    engineInstance = null;
+  }
+  if (runtimeTestMockSrv) {
+    try {
+      runtimeTestMockSrv.closeAllConnections?.();
+    } catch {}
+    await new Promise((r) => runtimeTestMockSrv.close(r));
+    runtimeTestMockSrv = null;
+  }
+}
 
 async function startBackendEngine() {
   const engineRoot = resolveEngineRoot();
   const engineEntry = path.join(engineRoot, "services", "coedit-engine", "src", "server.mjs");
   const uiDir = path.join(appRoot, "renderer");
   const coeditRoot = resolveDefaultWorkspace();
+  let mockBrainUrl = "";
+  if (process.env.COEDIT_ELECTRON_RUNTIME_TEST === "1" && !process.env.COEDIT_BRAIN_MOCK_URL) {
+    const srv = await startRuntimeTestBrainServer();
+    mockBrainUrl = `http://127.0.0.1:${srv.address().port}`;
+  }
   const { createCoeditEngine } = await import(pathToFileURL(engineEntry).href);
   engineInstance = await createCoeditEngine({
     coeditRoot,
     port: 0,
     uiDir,
+    ...(mockBrainUrl ? { mockBrainUrl } : {}),
   });
   return engineInstance;
 }
@@ -331,18 +446,19 @@ function createWindow(engine) {
             const qaRendered = Boolean(document.getElementById("qaLogList") && document.getElementById("qaCountMeta"));
             const qaCountText = document.getElementById("qaCountMeta")?.textContent || "0";
 
-            // 6. AI & runtimes tab (Brain selector + Gemini key save + clear)
+            // 6. AI & runtimes tab (Brain selector + Gemini key save + clear; rules mode removed)
             document.querySelector('[data-settings-tab="ai"]')?.click();
             const brainSel = document.getElementById("brainModeSelect");
             let brainModeOk = false;
             if (brainSel) {
-              brainSel.value = "rules";
+              const noRulesOpt = !Array.from(brainSel.options).some((o) => o.value === "rules");
+              brainSel.value = "local_llm";
               brainSel.dispatchEvent(new Event("change", { bubbles: true }));
-              const rulesApplied = Boolean(await waitUntil(() => document.getElementById("brainModeBadge")?.textContent === "RULES", 4000));
+              const localApplied = Boolean(await waitUntil(() => document.getElementById("brainModeBadge")?.textContent === "LOCAL", 4000));
               brainSel.value = "auto";
               brainSel.dispatchEvent(new Event("change", { bubbles: true }));
               const autoApplied = Boolean(await waitUntil(() => document.getElementById("brainModeBadge")?.textContent === "AUTO", 4000));
-              brainModeOk = Boolean(rulesApplied && autoApplied);
+              brainModeOk = Boolean(noRulesOpt && localApplied && autoApplied);
             }
             const geminiInp = document.getElementById("geminiKeyInput");
             geminiInp.value = "AIzaRuntimeVerifyKey9999";
@@ -503,7 +619,12 @@ function createWindow(engine) {
             const terminalBtnRemoved = !document.getElementById("openTerminalBtn");
             const shellDrawerRemoved = !document.getElementById("consoleDrawer");
 
-            // Verify CoEdit Brain v1 + Direct Fast-Lane + live WebSocket project updates in Electron
+            // Verify CoEdit Brain 2.1 model-first Plan Gate -> Approve & Build -> Direct tool_calls + Vision QA + live WebSocket updates
+            if (speedSel) {
+              speedSel.value = "guided";
+              speedSel.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(160);
+            }
             const prevCount = document.querySelectorAll("#projectList [data-slug]").length;
             const pInp = document.getElementById("promptInput");
             const sBtn = document.getElementById("sendBtn");
@@ -527,6 +648,11 @@ function createWindow(engine) {
                   }, 12000)
                 );
               }
+            }
+            if (speedSel) {
+              speedSel.value = "express";
+              speedSel.dispatchEvent(new Event("change", { bubbles: true }));
+              await sleep(180);
             }
 
             return {
@@ -631,11 +757,11 @@ function createWindow(engine) {
             consoleErrors.length === 0
         );
         console.log(JSON.stringify({ runtimeOk, runtime, consoleErrors }));
-        if (engineInstance) await engineInstance.close();
+        await closeEngineAndMocks();
         app.exit(runtimeOk ? 0 : 1);
       } catch (err) {
         console.error(JSON.stringify({ runtimeOk: false, error: err.message, consoleErrors }));
-        if (engineInstance) await engineInstance.close();
+        await closeEngineAndMocks();
         app.exit(1);
       }
     });
@@ -919,7 +1045,7 @@ if (gotSingleInstanceLock) {
     })
     .catch(async (err) => {
       console.error("[coedit-desktop] Fatal startup error:", err);
-      if (engineInstance) await engineInstance.close();
+      await closeEngineAndMocks();
       app.exit(1);
     });
 }
@@ -927,20 +1053,20 @@ if (gotSingleInstanceLock) {
 let shuttingDown = false;
 app.on("window-all-closed", async () => {
   if (process.platform !== "darwin") {
-    if (!shuttingDown && engineInstance) {
+    if (!shuttingDown && (engineInstance || runtimeTestMockSrv)) {
       shuttingDown = true;
-      await engineInstance.close();
+      await closeEngineAndMocks();
     }
     app.quit();
   }
 });
 
 app.on("before-quit", async (ev) => {
-  if (!shuttingDown && engineInstance) {
+  if (!shuttingDown && (engineInstance || runtimeTestMockSrv)) {
     ev.preventDefault();
     shuttingDown = true;
     try {
-      await engineInstance.close();
+      await closeEngineAndMocks();
     } finally {
       app.quit();
     }

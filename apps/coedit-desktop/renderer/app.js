@@ -405,37 +405,54 @@ async function refreshTooling() {
       }
       const brainSel = $("brainModeSelect");
       const brainBadge = $("brainModeBadge");
-      const bm = String(state.tooling?.profile?.brainMode || "auto").toLowerCase();
-      if (brainSel) brainSel.value = ["auto", "local_llm", "gemini", "rules", "cli_planner"].includes(bm) ? bm : "auto";
+      const rawBm = String(state.tooling?.profile?.brainMode || "auto").toLowerCase();
+      const bm = ["auto", "local_llm", "gemini", "cli_planner"].includes(rawBm) ? rawBm : "auto";
+      if (brainSel) brainSel.value = bm;
+      const b2 = state.tooling?.brain2 || null;
+      const hasGemini = Boolean(state.tooling?.providers?.GEMINI_API_KEY);
+      const hasAnyBrainModel = Boolean(b2?.running || b2?.models?.length || (state.tooling?.profile?.brainUseOllama && b2?.ollamaDetected) || hasGemini);
       if (brainBadge) {
         brainBadge.textContent =
           bm === "local_llm"
             ? "LOCAL"
             : bm === "gemini"
             ? "GEMINI"
-            : bm === "rules"
-            ? "RULES"
             : bm === "cli_planner"
             ? "CLI"
             : "AUTO";
-        brainBadge.className = `consent-status ${bm === "rules" ? "off" : "on"}`;
+        brainBadge.className = `consent-status ${
+          bm === "gemini"
+            ? hasGemini
+              ? "on"
+              : "off"
+            : bm === "local_llm"
+            ? b2?.running || b2?.models?.length || b2?.ollamaDetected
+              ? "on"
+              : "off"
+            : bm === "cli_planner"
+            ? "on"
+            : hasAnyBrainModel
+            ? "on"
+            : "off"
+        }`;
       }
       const brainLocalMeta = $("brainLocalMeta");
       const brainToggleBtn = $("brainLocalToggleBtn");
-      const b2 = state.tooling?.brain2 || null;
       if (brainLocalMeta && b2) {
         const models = b2.models || [];
         if (b2.running) {
           const activeModel = models.find((m) => m.id === b2.activeModelId);
-          brainLocalMeta.textContent = `Running ${b2.activeModelId || "Brain 2.0"}${activeModel?.sizeMb ? ` (${activeModel.sizeMb} MB)` : ""} on 127.0.0.1`;
+          brainLocalMeta.textContent = `Running ${b2.activeModelId || "Brain 2.1"}${activeModel?.sizeMb ? ` (${activeModel.sizeMb} MB)` : ""} on 127.0.0.1`;
         } else if (models.length) {
-          brainLocalMeta.textContent = `Ready locally: ${models[0].name} (${models[0].sizeMb} MB) · ${b2.hardware?.recommendedQuantNote || ""}`;
+          brainLocalMeta.textContent = `Ready locally: ${models[0].name} (${models[0].sizeMb} MB) · auto-starts when needed`;
         } else if (b2.ollamaDetected) {
           brainLocalMeta.textContent = `Local Ollama detected (${(b2.ollamaModels || []).slice(0, 2).join(", ") || "ready"})`;
         } else {
           brainLocalMeta.textContent = b2.llamaServerAvailable
-            ? "llama-server ready — place compressed GGUF in .coedit/models/ to run Brain 2.0 locally."
-            : "No local Brain 2.0 GGUF loaded — using Gemini Flash / built-in playbook cleanly.";
+            ? "llama-server ready — place Brain 2.1 GGUF in ~/.coedit/tools/models/ to run Brain on-device."
+            : hasGemini
+            ? "No local Brain 2.1 GGUF found — using Gemini Flash for Brain reasoning."
+            : "No local Brain 2.1 GGUF loaded — prompts pass directly to your CLI agent unless Gemini key or GGUF is added.";
         }
         if (brainToggleBtn) {
           if (b2.running || models.length > 0) {
@@ -1166,7 +1183,7 @@ function renderBrainInteractiveCard(rawKey, card, cardRole = "clarify") {
 
 function messageBlockHtml(m) {
   const role = m.role === "user" ? "user" : "assistant";
-  const label = role === "user" ? "You" : "CoEdit";
+  const label = role === "user" ? "You" : "CoEdit AI";
   const attachments = Array.isArray(m.attachments) ? m.attachments : [];
   const attHtml = attachments.length
     ? `<div class="msg-attachments">${attachments
@@ -1659,6 +1676,66 @@ function planCardHtml(proj) {
   </section>`;
 }
 
+function formatFileIngestMeta(f, proj, manifestByRel) {
+  if (!f || f.bucket !== "inputs") return { badge: "", ready: false, title: f?.path || f?.name || "" };
+  const rel = f.relPath || `inputs/${f.name}`;
+  const m = manifestByRel.get(rel);
+  const globalProc = proj?.mediaManifest?.status === "processing";
+  const isAv = f.kind === "video" || f.kind === "audio";
+  if ((m && m.status === "processing") || (!m && globalProc && isAv)) {
+    return {
+      badge: "Preparing audio & cuts…",
+      ready: false,
+      title: `${f.path || f.name} — extracting audio, beats, and scene cuts`,
+    };
+  }
+  if (!m || m.status !== "ready" || !isAv) {
+    return { badge: "", ready: false, title: f.path || f.name || "" };
+  }
+  const tags = [];
+  if (m.audioPath) tags.push("Audio");
+  if (Number(m.bpm) > 0) tags.push(`${Math.round(Number(m.bpm))} BPM`);
+  else if (m.cutsPng) tags.push("Cuts");
+  if (m.captionsStatus === "ready") tags.push("Captions");
+  if (m.proxyPath) tags.push("540p");
+  const details = [f.path || f.name];
+  if (m.width && m.height) details.push(`${m.width}x${m.height}`);
+  if (Number(m.durationSec) > 0) details.push(`${Number(m.durationSec).toFixed(1)}s`);
+  if (m.transcriptExcerpt) details.push(`Captions: "${m.transcriptExcerpt.slice(0, 120)}"`);
+  return {
+    badge: tags.slice(0, 3).join(" · "),
+    ready: tags.length > 0,
+    title: details.join(" · "),
+  };
+}
+
+function renderFileRibbon(proj) {
+  const ribbon = $("fileRibbon");
+  if (!ribbon) return;
+  const allFiles = [...(proj?.files?.inputs || []), ...(proj?.files?.preview || []), ...(proj?.files?.outputs || [])];
+  if (!allFiles.length) {
+    ribbon.classList.add("hidden");
+    ribbon.innerHTML = "";
+    return;
+  }
+  const manifestByRel = new Map(
+    (Array.isArray(proj?.mediaManifest?.items) ? proj.mediaManifest.items : [])
+      .filter((it) => it && it.relPath)
+      .map((it) => [it.relPath, it])
+  );
+  ribbon.classList.remove("hidden");
+  ribbon.innerHTML = allFiles
+    .slice(0, 16)
+    .map((f) => {
+      const meta = formatFileIngestMeta(f, proj, manifestByRel);
+      const badgeHtml = meta.badge
+        ? `<span class="fp-ingest${meta.ready ? " is-ready" : ""}">${esc(meta.badge)}</span>`
+        : "";
+      return `<span class="file-pill" title="${esc(meta.title)}"><span class="fp-bucket">${esc(f.bucket)}</span><span class="fp-name">${esc(f.name)}</span>${badgeHtml}</span>`;
+    })
+    .join("");
+}
+
 function renderActiveStage(forceScroll = false) {
   const proj = state.activeProject;
   const watermark = $("canvasWatermark");
@@ -1689,22 +1766,7 @@ function renderActiveStage(forceScroll = false) {
   chip.textContent = info.label;
   chip.classList.remove("hidden");
   renderExecutionBadge(proj);
-
-  const ribbon = $("fileRibbon");
-  const allFiles = [...(proj.files?.inputs || []), ...(proj.files?.preview || []), ...(proj.files?.outputs || [])];
-  if (allFiles.length) {
-    ribbon.classList.remove("hidden");
-    ribbon.innerHTML = allFiles
-      .slice(0, 16)
-      .map(
-        (f) =>
-          `<span class="file-pill" title="${esc(f.path || f.name)}"><span class="fp-bucket">${esc(f.bucket)}</span><span class="fp-name">${esc(f.name)}</span></span>`
-      )
-      .join("");
-  } else {
-    ribbon.classList.add("hidden");
-    ribbon.innerHTML = "";
-  }
+  renderFileRibbon(proj);
 
   const msgList = $("messageList");
   const prevFocusedEl = document.activeElement;
@@ -3139,7 +3201,7 @@ async function sendCurrentPrompt() {
       state.pendingTweakGate && state.pendingTweakGate.slug === slug ? { ...state.pendingTweakGate } : null;
     if (pendingTweak && rawText && !entries.length && !wasBusy) {
       state.pendingTweakGate = null;
-      input.placeholder = "Describe what you want…";
+      input.placeholder = "Ask CoEdit AI anything, or describe what you want to make…";
       for (const entry of state.pendingAttachments) revokeAttachment(entry);
       state.pendingAttachments = [];
       renderPendingAttachments();
@@ -3185,87 +3247,50 @@ async function sendCurrentPrompt() {
 
     const driver = $("cliDriverSelect").value;
     const driverCfg = getDriverCliSettings(driver);
-    const brainMode = $("brainModeSelect")?.value || state.tooling?.profile?.brainMode || "auto";
-    const b2 = state.tooling?.brain2 || {};
-    const brainModelReady =
-      brainMode !== "rules" &&
-      (Boolean(b2.running) || Boolean(b2.models?.length) || Boolean(b2.ollamaDetected) || brainMode === "local_llm" || brainMode === "gemini");
     const isFreshBrainStart = Boolean(newlyCreatedProject) && !wasBusy && !isSteering && Boolean(rawText);
-    if (isFreshBrainStart) {
-      state.intakeDraftAnswers = {};
-      state.planEditOpen = false;
-      if (brainModelReady) {
-        state.busyStatus = "CoEdit Brain reading your request…";
-        updateBusyUI();
-        try {
-          const turnRes = await state.client.sendBrainTurn(slug, {
-            prompt: rawText,
-            attachments: attachmentMeta,
-            driver,
-            model: driverCfg.model || "",
-            effort: driverCfg.effort || "",
-            fromFreshTurn: true,
-          });
-          if (turnRes?.ok) {
-            if (["clarify", "fast_preset", "plan", "tool_direct"].includes(turnRes.mode)) {
-              state.busy = false;
-              updateBusyUI();
-            }
-            await refreshActiveDetail({
-              preserveStreaming: !["clarify", "fast_preset", "plan", "tool_direct"].includes(turnRes.mode),
-            });
-            return;
-          }
-        } catch {
-          // Fall through cleanly to legacy intake/CLI path if Brain turn isn't available.
-        }
-      }
-      state.busyStatus = "Inspecting request & media…";
-      updateBusyUI();
-      try {
-        const intakeRes = await state.client.runIntake(slug, { prompt: rawText });
-        if (intakeRes?.ok) {
-          const isExpress = $("speedProfileSelect")?.value === "express";
-          if (intakeRes.intake?.confirmed || isExpress) {
-            state.busyStatus = "CoEdit Brain drafting plan…";
-            updateBusyUI();
-            await state.client.generatePlan(slug);
-          }
-          state.busy = false;
-          updateBusyUI();
-          await refreshActiveDetail({ preserveStreaming: false });
-          return;
-        }
-      } catch {
-        // Fall through cleanly to normal CLI chat if Brain intake isn't available.
-      }
-    }
-    const useBrainClarifyFollowup =
-      !newlyCreatedProject &&
+    const shouldMediateThroughBrain =
+      Boolean(rawText) &&
       !wasBusy &&
       !isSteering &&
-      Boolean(rawText) &&
-      !attachmentMeta.length &&
-      Boolean(state.activeProject?.brainState?.open_question) &&
-      $("brainModeSelect")?.value !== "rules";
-    if (useBrainClarifyFollowup) {
-      state.busyStatus = "Understanding your reply…";
+      (isFreshBrainStart || (!attachmentMeta.length));
+    if (shouldMediateThroughBrain) {
+      if (isFreshBrainStart) {
+        state.intakeDraftAnswers = {};
+        state.planEditOpen = false;
+      }
+      state.busyStatus = "CoEdit AI is thinking…";
       updateBusyUI();
       try {
         const turnRes = await state.client.sendBrainTurn(slug, {
           prompt: rawText,
+          attachments: attachmentMeta,
           driver,
           model: driverCfg.model || "",
           effort: driverCfg.effort || "",
+          fromFreshTurn: isFreshBrainStart,
         });
-        if (turnRes?.mode === "clarify" || turnRes?.mode === "fast_preset") {
-          state.busy = false;
-          updateBusyUI();
+        if (turnRes?.ok) {
+          if (turnRes.brainUnavailable) {
+            showToast("info", "Brain 2.1 model offline — sent directly to your CLI agent.");
+          }
+          const resolvedSyncModes = ["chat", "clarify", "fast_preset", "plan", "tool_direct"];
+          const isSyncDone = resolvedSyncModes.includes(turnRes.mode);
+          if (turnRes.mode === "consult_agent") {
+            state.busyStatus = "CoEdit AI is checking with your agent…";
+            updateBusyUI();
+          } else if (isSyncDone) {
+            state.busy = false;
+            updateBusyUI();
+          }
+          refreshProjects().catch(() => {});
+          await refreshActiveDetail({
+            preserveStreaming: !isSyncDone,
+          });
+          return;
         }
-        await refreshActiveDetail({ preserveStreaming: true });
-        return;
-      } catch {
-        // Fall through cleanly to standard chat dispatch
+      } catch (err) {
+        state.busyStatus = "Connecting straight to CLI agent…";
+        updateBusyUI();
       }
     }
     const chatPromise = state.client
@@ -3805,13 +3830,12 @@ function wireEvents() {
             ? "LOCAL"
             : brainMode === "gemini"
             ? "GEMINI"
-            : brainMode === "rules"
-            ? "RULES"
             : brainMode === "cli_planner"
             ? "CLI"
             : "AUTO";
-        badge.className = `consent-status ${brainMode === "rules" ? "off" : "on"}`;
+        badge.className = "consent-status on";
       }
+      await refreshTooling();
       showToast("good", `CoEdit Brain set to ${brainMode.replace("_", " ")}.`);
     } catch (err) {
       showToast("danger", err?.message || "Could not save Brain mode.");
@@ -3827,7 +3851,7 @@ function wireEvents() {
       const res = await state.client.controlBrainModel(action, { modelId });
       if (!res?.ok) throw new Error(res?.error || "Could not update Local Brain.");
       await refreshTooling();
-      showToast("good", action === "stop" ? "Local Brain stopped." : "Local Brain 2.0 ready.");
+      showToast("good", action === "stop" ? "Local Brain stopped." : "Local Brain 2.1 ready.");
     } catch (err) {
       showToast("danger", err?.message || "Local Brain update failed.");
     } finally {
@@ -4494,12 +4518,16 @@ function wireEvents() {
           fromFreshTurn: true,
         });
         delete state.brainCardDraft[cardKey];
-        if (["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode)) {
+        const cardSyncDone = ["chat", "clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode);
+        if (res?.mode === "consult_agent") {
+          state.busyStatus = "CoEdit AI is checking with your agent…";
+          updateBusyUI();
+        } else if (cardSyncDone) {
           state.busy = false;
           updateBusyUI();
         }
         await refreshActiveDetail({
-          preserveStreaming: !["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode),
+          preserveStreaming: !cardSyncDone,
         });
       } catch (err) {
         if (cardSubmitBtn.isConnected) cardSubmitBtn.disabled = false;
@@ -4528,12 +4556,16 @@ function wireEvents() {
           effort: cfg.effort || "",
           fromFreshTurn: !state.activeProject?.plan,
         });
-        if (["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode)) {
+        const choiceSyncDone = ["chat", "clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode);
+        if (res?.mode === "consult_agent") {
+          state.busyStatus = "CoEdit AI is checking with your agent…";
+          updateBusyUI();
+        } else if (choiceSyncDone) {
           state.busy = false;
           updateBusyUI();
         }
         await refreshActiveDetail({
-          preserveStreaming: !["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode),
+          preserveStreaming: !choiceSyncDone,
         });
       } catch (err) {
         state.busy = false;
@@ -4960,6 +4992,24 @@ function registerRealtimeHandlers() {
     if (!applied) scheduleProjectsRefresh();
     if (d?.slug && d.slug === state.activeSlug && !d.deleted) {
       scheduleActiveDetailRefresh({ preserveStreaming: true });
+    }
+  });
+  client.on("media.ingested", (d) => {
+    if (d?.slug && d.slug === state.activeSlug) {
+      if (state.activeProject) {
+        if (d.manifest && typeof d.manifest === "object") {
+          state.activeProject.mediaManifest = d.manifest;
+        } else if (d.status) {
+          state.activeProject.mediaManifest = {
+            ...(state.activeProject.mediaManifest || {}),
+            status: d.status,
+          };
+        }
+        renderFileRibbon(state.activeProject);
+      }
+      if (d.status !== "processing") {
+        scheduleActiveDetailRefresh({ preserveStreaming: true });
+      }
     }
   });
   client.on("tooling.updated", () => scheduleToolingRefresh());

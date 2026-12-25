@@ -1,13 +1,14 @@
 /**
- * CoEdit Brain 2.0 Service
+ * CoEdit Brain 2.1 Model-First Service
  *
- * Bidirectional mediator between User <-> CoEdit Engine / CLI Agent:
- * 1. User -> Brain -> Agent: classifies everyday requests against CoEdit's closed action & skill playbook
- *    (local GGUF LLM -> Gemini Flash -> Playbook fallback), clears vague inputs via interactive choices,
- *    and sends clean structured briefs / preset recipes.
- * 2. During Execution: narrates live tool/step activity into cycling pulses + readable task explanations.
- * 3. Agent -> Brain -> User: reads authoritative engine/disk JSON (never trusting invented prose paths)
- *    and formats plain-English summaries or actionable error guidance.
+ * Bidirectional AI mediator between User <-> CoEdit Engine / CLI Agent:
+ * 1. User -> Brain -> Agent: uses the Brain 2.1 LLM (local Qwen2.5-0.5B GGUF via llama-server,
+ *    local Ollama, Gemini Flash, or one-shot CLI planner) against CoEdit's closed action & skill
+ *    playbook to classify requests, ask clarifying follow-ups with interactive cards, plan
+ *    structured briefs / tool_calls, and run safe direct MCP tool chains.
+ * 2. During Execution: narrates live tool/step activity into cycling pulses + detailed reasoning.
+ * 3. Agent -> Brain -> User: reads authoritative engine/disk JSON (post-checked by grounding guards)
+ *    and composes plain-English summaries, next choices, interactive cards, or clear error guidance.
  */
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -15,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCoeditSecrets, resolveInside } from "../envPath.mjs";
 import { writeJsonAtomic } from "../projectStore.mjs";
+import { formatPreprocessedAssetsSummary } from "./mediaPreprocess.mjs";
 import {
   loadPresetCatalog,
   loadTemplateCatalog,
@@ -24,9 +26,16 @@ import {
 
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
-const VALID_BRAIN_MODES = new Set(["auto", "local_llm", "gemini", "rules", "cli_planner"]);
+export const VALID_BRAIN_MODES = new Set(["auto", "local_llm", "gemini", "cli_planner"]);
+export function normalizeBrainMode(raw = "auto") {
+  const m = String(raw || "").trim().toLowerCase();
+  if (m === "rules") return "auto";
+  return VALID_BRAIN_MODES.has(m) ? m : "auto";
+}
 const FILE_PATH_RE =
   /(?:projects\/[A-Za-z0-9._/\-]+|\b[A-Za-z0-9_\-]+\.(?:mp4|mov|mkv|webm|png|jpg|jpeg|webp|gif|svg|wav|mp3|blend|psd|aep|fcpxml|otio)\b)/gi;
+const CONSULT_PATH_OR_SYMBOL_RE =
+  /(?:[A-Za-z0-9._\-]+\.(?:mp4|mov|mkv|webm|png|jpg|jpeg|webp|gif|svg|wav|mp3|blend|psd|aep|fcpxml|otio|mjs|js|cjs|ts|tsx|jsx|py|json|html|css)|`([^`]+)`|\b[a-z]+_[a-z0-9_]+\b|\b[a-z]+[A-Z][A-Za-z0-9]*\(\))/gi;
 
 const DEFAULT_PLAYBOOK_SCHEMA = {
   closed_actions: ["ask_user", "run_preset_recipe", "dispatch_agent", "steer_agent", "control_app", "handoff_raw"],
@@ -119,101 +128,84 @@ function extractThumbHeadline(prompt = "") {
   return truncateWords(stripped || "FEATURED EDIT", 40).toUpperCase();
 }
 
-export function buildRulesPlan(intake, { instruction = "", currentPlan = null, coeditRoot = "", bundleRoot = MODULE_ROOT } = {}) {
+export function hydrateTemplateRecipe({
+  prompt = "",
+  workflowId = "",
+  templateId = "",
+  presetId = "",
+  answers = {},
+  media = [],
+  coeditRoot = "",
+  bundleRoot = MODULE_ROOT,
+} = {}) {
+  const presets = loadPresetCatalog({ coeditRoot, bundleRoot });
+  const catalog = loadTemplateCatalog({ coeditRoot, bundleRoot });
+  const explicitTpl = templateId ? catalog.templates.find((t) => t.id === templateId) : null;
+  const hit = explicitTpl
+    ? {
+        template: explicitTpl,
+        presetId: resolveMotionTheme(presets, presetId || explicitTpl.defaultPreset, answers?.mood).id,
+      }
+    : matchStarterTemplate({
+        prompt,
+        workflowId,
+        answers,
+        media,
+        catalog,
+        presets,
+      });
+  if (!hit) return { recipe: null, templateMeta: null };
+  const tpl = hit.template;
+  const resolvedPreset = resolveMotionTheme(presets, presetId || hit.presetId || tpl.defaultPreset, answers?.mood).id;
+  const platform = String(answers?.platform || "tiktok");
+  return {
+    templateMeta: {
+      templateId: tpl.id,
+      templateLabel: tpl.label,
+      presetId: resolvedPreset,
+      aspect: tpl.aspect,
+    },
+    recipe: {
+      kind: tpl.kind,
+      templateId: tpl.id,
+      presetId: resolvedPreset,
+      aspect: tpl.aspect,
+      durationSec: tpl.defaultDurationSec,
+      slots: {
+        headline: extractThumbHeadline(prompt),
+        subheadline: truncateWords(prompt, 72),
+        badge: platform.toUpperCase(),
+        cta: tpl.kind === "html_motion" ? "WATCH NOW" : "",
+      },
+    },
+  };
+}
+
+function buildPlanScaffold(
+  intake,
+  { instruction = "", currentPlan = null, coeditRoot = "", bundleRoot = MODULE_ROOT, templateId = "", presetId = "" } = {}
+) {
   const prompt = String(intake?.prompt || currentPlan?.summary || "Creative edit").trim();
   const answers = intake?.answers || {};
-  const platform = answers.platform || "tiktok";
-  const aspect = answers.aspect || "9:16";
-  const mood = answers.mood || "clean";
   const lengthSec = Number(answers.lengthSec ?? 20);
-  const audioMode = answers.audioMode || "keep";
-  const isStill = lengthSec === 0 || intake?.workflowId === "thumbnail_poster";
-  const route = intake?.routeHint || (isStill ? "guided_direct" : "cli_agent");
+  const isStill = lengthSec === 0 || intake?.workflowId === "thumbnail_poster" || intake?.workflowId === "image_thumbnail";
   const slug = intake?.slug || "project";
+  const route = intake?.routeHint || (isStill ? "guided_direct" : "cli_agent");
+  const hydrated =
+    !intake?.recipe && templateId
+      ? hydrateTemplateRecipe({
+          prompt,
+          workflowId: intake?.workflowId,
+          templateId,
+          presetId,
+          answers,
+          media: intake?.media || [],
+          coeditRoot,
+          bundleRoot,
+        })
+      : { recipe: intake?.recipe || null, templateMeta: currentPlan?.templateMeta || null };
 
-  const hookBase = isStill
-    ? mood === "hype" || mood === "dark"
-      ? "Bold 2–4 word focal headline with strong contrast."
-      : "Clean focal subject legible at small preview size."
-    : mood === "hype"
-    ? "Open with peak motion in the first 0.5s — zero slow intro."
-    : mood === "cinematic"
-    ? "Start with a quiet dramatic frame, then hit the reveal."
-    : mood === "dark"
-    ? "High-contrast dark opener with sharp focal typography."
-    : mood === "funny"
-    ? "Lead straight into the punchline frame before the title beat."
-    : "Lead cleanly with the strongest subject inside frame.";
-
-  const baseTitle = truncateWords(currentPlan?.title || prompt || slug, 56);
-  const summary = instruction
-    ? `${currentPlan?.summary || prompt} (Adjusted: ${String(instruction).trim()})`
-    : `Create a ${mood} ${platform} ${isStill ? "visual" : `${lengthSec}s edit`} (${aspect}) using ${
-        (intake?.media || []).length || "generated"
-      } input(s)${isStill ? "" : ` with ${audioMode} audio`}.`;
-
-  let script;
-  if (Array.isArray(currentPlan?.script) && currentPlan.script.length && instruction) {
-    script = [...currentPlan.script, `Adjustment: ${String(instruction).trim()}`];
-  } else if (isStill) {
-    script = [
-      `Hero subject centered for ${aspect} framing (${mood} style)`,
-      "Short bold 2–4 word focal headline with strong contrast",
-      "Clean edge hierarchy legible at mobile preview size",
-    ];
-  } else if (lengthSec <= 6) {
-    const mid = Math.max(1, Math.floor(lengthSec / 2));
-    script = [
-      `0–${mid}s Hook: ${hookBase}`,
-      `${mid}–${lengthSec}s Core cut & clean ending inside ${aspect} safe zone (${audioMode === "beat_sync" ? "beat-synced" : mood})`,
-    ];
-  } else {
-    const b1 = Math.max(1, Math.min(3, Math.floor(lengthSec * 0.2)));
-    const b2 = Math.max(b1 + 1, Math.floor(lengthSec * 0.72));
-    script = [
-      `0–${b1}s Hook: ${hookBase}`,
-      `${b1}–${b2}s Core build: tight cuts aligned to ${audioMode === "beat_sync" ? "audio beats" : "pacing"} (${mood})`,
-      `${b2}–${lengthSec}s Payoff & clean ending inside ${aspect} safe zone`,
-    ];
-  }
-
-  let baseRecipe = intake?.recipe || null;
-  let templateMeta = currentPlan?.templateMeta || null;
-  if (!baseRecipe) {
-    const presets = loadPresetCatalog({ coeditRoot, bundleRoot });
-    const catalog = loadTemplateCatalog({ coeditRoot, bundleRoot });
-    const hit = matchStarterTemplate({
-      prompt,
-      workflowId: intake?.workflowId,
-      answers,
-      media: intake?.media || [],
-      catalog,
-      presets,
-    });
-    if (hit) {
-      const headline = extractThumbHeadline(prompt);
-      templateMeta = {
-        templateId: hit.template.id,
-        templateLabel: hit.template.label,
-        presetId: hit.presetId,
-        aspect: hit.template.aspect,
-      };
-      baseRecipe = {
-        kind: hit.template.kind,
-        templateId: hit.template.id,
-        presetId: hit.presetId,
-        aspect: hit.template.aspect,
-        durationSec: hit.template.defaultDurationSec,
-        slots: {
-          headline,
-          subheadline: truncateWords(prompt, 72),
-          badge: platform.toUpperCase(),
-          cta: hit.template.kind === "html_motion" ? "WATCH NOW" : "",
-        },
-      };
-    }
-  }
-
+  const baseRecipe = hydrated.recipe;
   const recipe =
     baseRecipe && baseRecipe.kind === "thumbnail" && !baseRecipe.titleText
       ? { ...baseRecipe, titleText: extractThumbHeadline(prompt) }
@@ -221,32 +213,24 @@ export function buildRulesPlan(intake, { instruction = "", currentPlan = null, c
 
   const previewTarget = isStill ? `projects/${slug}/preview/${slug}-preview.png` : `projects/${slug}/preview/${slug}-preview.mp4`;
   const finalTarget = isStill ? `projects/${slug}/outputs/${slug}-final.png` : `projects/${slug}/outputs/${slug}-final.mp4`;
-  const steps =
-    route === "direct" || route === "guided_direct"
-      ? [
-          { id: "direct_render", title: `Run fast CoEdit recipe -> ${finalTarget}`, status: "pending" },
-          { id: "qa", title: "Run automatic CoEdit Vision QA", status: "pending" },
-        ]
-      : [
-          { id: "preview", title: `Render fast preview -> ${previewTarget}`, status: "pending" },
-          { id: "approve", title: "Confirm preview with user", status: "pending" },
-          { id: "final", title: `Render final -> ${finalTarget}`, status: "pending" },
-          { id: "qa", title: "Run automatic CoEdit Vision QA", status: "pending" },
-        ];
+  const defaultSteps = [
+    { id: "preview", title: `Render preview -> ${previewTarget}`, status: "pending" },
+    { id: "final", title: `Render final -> ${finalTarget}`, status: "pending" },
+    { id: "qa", title: "Run automatic CoEdit Vision QA", status: "pending" },
+  ];
 
   return {
     version: 1,
-    title: baseTitle,
-    hook: currentPlan?.hook && instruction ? currentPlan.hook : hookBase,
-    summary,
-    script,
-    steps,
+    title: truncateWords(currentPlan?.title || prompt || slug, 56),
+    hook: currentPlan?.hook && instruction ? currentPlan.hook : "",
+    summary: instruction ? `${currentPlan?.summary || prompt} (${String(instruction).trim()})` : prompt,
+    script: Array.isArray(currentPlan?.script) ? [...currentPlan.script] : [],
+    steps: defaultSteps,
     route,
-    workflowId: intake?.workflowId || "short_form_default",
+    workflowId: intake?.workflowId || "other",
     recipe,
-    templateMeta,
-    brainSource: "rules",
-    brainNote: instruction ? "Applied locally with built-in playbook." : "Built locally with built-in playbook.",
+    templateMeta: hydrated.templateMeta,
+    toolCalls: [],
     updatedAtMs: Date.now(),
   };
 }
@@ -357,29 +341,48 @@ function buildPlanPayload(intake, { instruction = "", currentPlan = null } = {})
   });
 }
 
-async function callGeminiJson({
+async function callGeminiContent({
   apiKey,
   model = DEFAULT_GEMINI_MODEL,
-  promptText,
+  promptText = "",
   systemText = "",
+  messages = null,
+  expectJson = true,
   fetchFn = fetch,
   timeoutMs = 15_000,
+  temperature = 0.25,
   maxOutputTokens = 900,
 }) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
+    let sysText = systemText;
+    let contents;
+    if (Array.isArray(messages) && messages.length) {
+      const nonSys = [];
+      for (const m of messages) {
+        if (!m || !m.content) continue;
+        if (m.role === "system") {
+          sysText = sysText ? `${sysText}\n${m.content}` : String(m.content);
+        } else {
+          nonSys.push({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: String(m.content) }] });
+        }
+      }
+      contents = nonSys.length ? nonSys : [{ role: "user", parts: [{ text: String(promptText || "") }] }];
+    } else {
+      contents = [{ role: "user", parts: [{ text: promptText }] }];
+    }
     const body = {
-      contents: [{ role: "user", parts: [{ text: promptText }] }],
+      contents,
       generationConfig: {
-        temperature: 0.25,
+        temperature,
         maxOutputTokens,
-        responseMimeType: "application/json",
+        ...(expectJson ? { responseMimeType: "application/json" } : {}),
       },
     };
-    if (systemText) {
-      body.systemInstruction = { parts: [{ text: systemText }] };
+    if (sysText) {
+      body.systemInstruction = { parts: [{ text: sysText }] };
     }
     const resp = await fetchFn(url, {
       method: "POST",
@@ -400,6 +403,10 @@ async function callGeminiJson({
         ?.map((p) => p?.text || "")
         .join("")
         .trim() || "";
+    if (!expectJson) {
+      if (!outText) throw new Error("gemini_empty_reply");
+      return outText;
+    }
     const parsed = extractJsonObject(outText);
     if (!parsed) throw new Error("gemini_invalid_json");
     return parsed;
@@ -408,12 +415,16 @@ async function callGeminiJson({
   }
 }
 
-async function runBrainJsonInference({
+async function runBrainInference({
   coeditRoot = "",
   task = "route",
+  expectJson = true,
   systemText = "",
   userText = "",
+  messages = null,
   jsonSchema = null,
+  maxTokens = null,
+  temperature = 0.25,
   brainMode = "auto",
   brainModel = DEFAULT_GEMINI_MODEL,
   localLlmModel = "",
@@ -421,16 +432,39 @@ async function runBrainJsonInference({
   localLlm = null,
   fetchFn = fetch,
   env = process.env,
-  timeoutMs = 6000,
+  timeoutMs = 8500,
 } = {}) {
-  const mode = VALID_BRAIN_MODES.has(String(brainMode || "").toLowerCase())
-    ? String(brainMode).toLowerCase()
-    : "auto";
-  if (mode === "rules") {
-    return { ok: false, source: "rules", reason: "rules_mode" };
-  }
+  const mode = normalizeBrainMode(brainMode);
 
-  // Tier 1: Embedded / Local Brain 2.0 (llama-server GGUF or opted-in Ollama)
+  // Enforce nullable interactive-card / template fields under strict GBNF json_schema decoding
+  const strictJsonSchema =
+    expectJson && jsonSchema && typeof jsonSchema === "object"
+      ? task === "route"
+        ? {
+            ...jsonSchema,
+            required: Array.from(new Set([...(jsonSchema.required || []), "card", "template_id", "preset_id"])),
+          }
+        : task === "reply"
+        ? {
+            ...jsonSchema,
+            required: Array.from(new Set([...(jsonSchema.required || []), "next_card"])),
+          }
+        : jsonSchema
+      : jsonSchema;
+
+  const msgList =
+    Array.isArray(messages) && messages.length
+      ? messages
+      : [
+          ...(systemText ? [{ role: "system", content: systemText }] : []),
+          { role: "user", content: userText },
+        ];
+  const tokenBudget =
+    maxTokens ||
+    (task === "plan" ? 560 : task === "route" ? 440 : task === "tool_call" ? 300 : task === "think" ? 220 : expectJson ? 300 : 180);
+
+  // Tier 1: Embedded / Local Brain 2.1 (llama-server GGUF or opted-in Ollama)
+  let localErr = "";
   const shouldTryLocal = Boolean(localLlm) && (mode === "local_llm" || mode === "auto");
   if (shouldTryLocal) {
     let st = typeof localLlm.getStatus === "function" ? localLlm.getStatus({ includeModels: true }) : {};
@@ -438,30 +472,44 @@ async function runBrainJsonInference({
       await localLlm.probeOllama().catch(() => null);
       st = typeof localLlm.getStatus === "function" ? localLlm.getStatus({ includeModels: true }) : st;
     }
-    const hasLocalCapability = Boolean(st.running || (st.models && st.models.length > 0) || (useOllama && st.ollamaDetected));
+    const hasLocalCapability = Boolean(st.running || st.endpoint || (st.models && st.models.length > 0) || (useOllama && st.ollamaDetected));
     if (hasLocalCapability) {
       try {
-        const res = await localLlm.chatCompletionJson({
-          messages: [
-            ...(systemText ? [{ role: "system", content: systemText }] : []),
-            { role: "user", content: userText },
-          ],
-          jsonSchema,
-          maxTokens: task === "plan" ? 380 : task === "route" ? 320 : task === "think" ? 180 : 240,
-          timeoutMs,
-          modelId: localLlmModel || "",
-          useOllama: Boolean(useOllama),
-        });
-        if (res?.ok && res.data) {
-          return { ok: true, data: res.data, source: res.source || "local_llm", modelId: res.modelId || "", latencyMs: res.latencyMs };
+        const res = expectJson
+          ? await localLlm.chatCompletionJson({
+              messages: msgList,
+              jsonSchema: strictJsonSchema,
+              maxTokens: tokenBudget,
+              timeoutMs,
+              modelId: localLlmModel || "",
+              useOllama: Boolean(useOllama),
+            })
+          : await localLlm.chatCompletionText({
+              messages: msgList,
+              maxTokens: tokenBudget,
+              temperature,
+              timeoutMs,
+              modelId: localLlmModel || "",
+              useOllama: Boolean(useOllama),
+            });
+        if (expectJson ? Boolean(res?.ok && res.data) : Boolean(res?.ok && res.text)) {
+          return {
+            ok: true,
+            ...(expectJson ? { data: res.data } : { text: res.text }),
+            source: res.source || "local_llm",
+            modelId: res.modelId || "",
+            latencyMs: res.latencyMs,
+          };
         }
+        localErr = String(res?.error || "local_llm_failed");
       } catch (err) {
-        if (mode === "local_llm") {
-          return { ok: false, source: "rules", error: err?.message || "local_llm_failed" };
-        }
+        localErr = err?.name === "AbortError" ? "local_llm_timeout" : String(err?.message || "local_llm_failed");
+      }
+      if (mode === "local_llm") {
+        return { ok: false, source: "unavailable", error: localErr };
       }
     } else if (mode === "local_llm") {
-      return { ok: false, source: "rules", error: "local_llm_not_installed" };
+      return { ok: false, source: "unavailable", error: "local_llm_not_installed" };
     }
   }
 
@@ -470,25 +518,46 @@ async function runBrainJsonInference({
   const apiKey = String(env.GEMINI_API_KEY || secrets.GEMINI_API_KEY || "").trim();
   if ((mode === "gemini" || mode === "auto") && apiKey) {
     try {
-      const parsed = await callGeminiJson({
+      const out = await callGeminiContent({
         apiKey,
         model: brainModel || DEFAULT_GEMINI_MODEL,
         systemText,
         promptText: userText,
+        messages: Array.isArray(messages) ? messages : null,
+        expectJson,
         fetchFn,
+        temperature: expectJson ? 0.25 : temperature,
+        maxOutputTokens: Math.max(240, tokenBudget),
         timeoutMs: Math.max(timeoutMs, 15_000),
       });
-      return { ok: true, data: parsed, source: "gemini", modelId: brainModel || DEFAULT_GEMINI_MODEL };
+      return {
+        ok: true,
+        ...(expectJson ? { data: out } : { text: out }),
+        source: "gemini",
+        modelId: brainModel || DEFAULT_GEMINI_MODEL,
+      };
     } catch (err) {
       return {
         ok: false,
-        source: "rules",
+        source: "unavailable",
         error: err?.name === "AbortError" ? "gemini_timeout" : String(err?.message || "gemini_failed").slice(0, 140),
       };
     }
   }
 
-  return { ok: false, source: "rules", error: mode === "gemini" ? "gemini_key_missing" : "no_llm_configured" };
+  return {
+    ok: false,
+    source: "unavailable",
+    error: localErr || (mode === "gemini" ? "gemini_key_missing" : "no_llm_configured"),
+  };
+}
+
+async function runBrainJsonInference(opts = {}) {
+  return runBrainInference({ ...opts, expectJson: true });
+}
+
+async function runBrainTextInference(opts = {}) {
+  return runBrainInference({ ...opts, expectJson: false });
 }
 
 export async function planWithBrain({
@@ -497,6 +566,8 @@ export async function planWithBrain({
   intake = null,
   instruction = "",
   currentPlan = null,
+  templateId = "",
+  presetId = "",
   brainMode = "auto",
   brainModel = DEFAULT_GEMINI_MODEL,
   localLlmModel = "",
@@ -506,27 +577,36 @@ export async function planWithBrain({
   cliPlannerFn = null,
   env = process.env,
 } = {}) {
-  const mode = VALID_BRAIN_MODES.has(String(brainMode || "").toLowerCase())
-    ? String(brainMode).toLowerCase()
-    : "auto";
-  const fallback = buildRulesPlan(intake, { instruction, currentPlan, coeditRoot, bundleRoot });
-  if (mode === "rules") return fallback;
+  const mode = normalizeBrainMode(brainMode);
+  const scaffold = buildPlanScaffold(intake, {
+    instruction,
+    currentPlan,
+    coeditRoot,
+    bundleRoot,
+    templateId,
+    presetId,
+  });
 
   const schema = loadBrainPlaybookSchema(bundleRoot);
   if (mode === "cli_planner" && typeof cliPlannerFn === "function") {
     try {
       const rawOut = await cliPlannerFn(buildPlanPayload(intake, { instruction, currentPlan }));
       const parsed = typeof rawOut === "string" ? extractJsonObject(rawOut) : rawOut;
-      const normalized = normalizeBrainPlan(parsed, fallback, "cli_planner", schema, intake?.slug || "");
+      const normalized = normalizeBrainPlan(parsed, scaffold, "cli_planner", schema, intake?.slug || "");
       if (normalized) {
-        return { ...normalized, brainNote: "Planned via a single one-shot CLI turn." };
+        return { ok: true, ...normalized, brainNote: "Planned via a single one-shot CLI turn." };
       }
     } catch (err) {
       return {
-        ...fallback,
-        brainSource: "rules",
+        ...scaffold,
+        ok: false,
+        unavailable: true,
+        script: [],
+        steps: [],
+        toolCalls: [],
+        brainSource: "unavailable",
         brainWarning: String(err?.message || "cli_planner_failed").slice(0, 140),
-        brainNote: "One-shot CLI planner unavailable — used built-in playbook instead.",
+        brainNote: "One-shot CLI planner failed.",
       };
     }
   }
@@ -545,11 +625,11 @@ export async function planWithBrain({
     localLlm,
     fetchFn,
     env,
-    timeoutMs: 6500,
+    timeoutMs: 10000,
   });
 
   if (inf.ok && inf.data) {
-    const normalized = normalizeBrainPlan(inf.data, fallback, inf.source, schema, intake?.slug || "");
+    const normalized = normalizeBrainPlan(inf.data, scaffold, inf.source, schema, intake?.slug || "");
     if (normalized) {
       const label =
         inf.source === "local_llm"
@@ -557,22 +637,25 @@ export async function planWithBrain({
           : inf.source === "ollama"
           ? `Planned via local Ollama (${inf.modelId}).`
           : `Planned with Gemini Flash (${brainModel || DEFAULT_GEMINI_MODEL}).`;
-      return { ...normalized, brainNote: label };
+      return { ok: true, ...normalized, brainNote: label };
     }
   }
 
-  if (inf.error && (mode === "gemini" || mode === "local_llm")) {
-    return {
-      ...fallback,
-      brainSource: "rules",
-      brainWarning: inf.error,
-      brainNote:
-        mode === "local_llm"
-          ? "Local Brain 2.0 unavailable — used built-in playbook instead."
-          : "Gemini Brain unavailable — fell back cleanly to built-in playbook.",
-    };
-  }
-  return fallback;
+  return {
+    ...scaffold,
+    ok: false,
+    unavailable: true,
+    script: [],
+    steps: [],
+    toolCalls: [],
+    brainSource: "unavailable",
+    error: inf.error || "no_llm_configured",
+    brainWarning: inf.error || "no_llm_configured",
+    brainNote:
+      mode === "gemini"
+        ? "Gemini Flash unavailable — check your API key in Settings or switch to Local Brain 2.1."
+        : "CoEdit Brain 2.1 model is not loaded — install or start Local Brain 2.1 in Settings.",
+  };
 }
 
 export function applyDirectPlanEdits(currentPlan, edits = {}) {
@@ -600,26 +683,29 @@ export function applyDirectPlanEdits(currentPlan, edits = {}) {
 }
 
 export function readBrainStateCard(coeditRoot, slug) {
+  const emptyPrefs = {};
   if (!coeditRoot || !slug) {
-    return { goal: null, locked: {}, assets: [], open_question: null, recent_turns: [] };
+    return { goal: null, locked: {}, locked_preferences: emptyPrefs, assets: [], open_question: null, recent_turns: [] };
   }
   const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
-  if (!projDir) return { goal: null, locked: {}, assets: [], open_question: null, recent_turns: [] };
+  if (!projDir) return { goal: null, locked: {}, locked_preferences: emptyPrefs, assets: [], open_question: null, recent_turns: [] };
   const p = path.join(projDir, "brain_state.json");
   if (!existsSync(p)) {
-    return { goal: null, locked: {}, assets: [], open_question: null, recent_turns: [] };
+    return { goal: null, locked: {}, locked_preferences: emptyPrefs, assets: [], open_question: null, recent_turns: [] };
   }
   try {
     const doc = JSON.parse(readFileSync(p, "utf8"));
     return {
       goal: doc?.goal || null,
       locked: doc?.locked && typeof doc.locked === "object" ? doc.locked : {},
+      locked_preferences:
+        doc?.locked_preferences && typeof doc.locked_preferences === "object" ? doc.locked_preferences : {},
       assets: Array.isArray(doc?.assets) ? doc.assets : [],
       open_question: doc?.open_question || null,
       recent_turns: Array.isArray(doc?.recent_turns) ? doc.recent_turns.slice(-3) : [],
     };
   } catch {
-    return { goal: null, locked: {}, assets: [], open_question: null, recent_turns: [] };
+    return { goal: null, locked: {}, locked_preferences: emptyPrefs, assets: [], open_question: null, recent_turns: [] };
   }
 }
 
@@ -628,9 +714,14 @@ export async function updateBrainStateCard(coeditRoot, slug, patch = {}) {
   const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
   if (!projDir || !existsSync(projDir)) return null;
   const cur = readBrainStateCard(coeditRoot, slug);
+  const nextPrefs =
+    patch.locked_preferences && typeof patch.locked_preferences === "object"
+      ? { ...cur.locked_preferences, ...patch.locked_preferences }
+      : cur.locked_preferences;
   const next = {
     goal: patch.goal !== undefined ? patch.goal : cur.goal,
     locked: patch.locked ? { ...cur.locked, ...patch.locked } : cur.locked,
+    locked_preferences: nextPrefs,
     assets: Array.isArray(patch.assets) ? patch.assets.slice(0, 12) : cur.assets,
     open_question: patch.open_question !== undefined ? patch.open_question : cur.open_question,
     recent_turns: Array.isArray(cur.recent_turns) ? [...cur.recent_turns] : [],
@@ -781,123 +872,475 @@ function defaultClarifyCardForPrompt(msg = "", workflow = "other") {
   };
 }
 
-function heuristicRouteTurn({ userMsg, stateCard, detail, schema, presets, catalog }) {
-  const msg = String(userMsg || "").trim();
-  const hasInputs = Boolean((detail?.files?.inputs || []).length);
-  const hasOutputs = Boolean((detail?.files?.outputs || []).length || (detail?.files?.preview || []).length);
-  const workflowMap = [
-    ["three_d", /\b(3d|blender|turntable|cyclorama|mesh)\b/i],
-    ["animation_edit", /\b(stickman|stick figure|roblox|obby|doodle)\b/i],
-    ["pc_app_control", /\b(capcut|premiere|photoshop|after effects|illustrator|resolve|davinci)\b/i],
-    ["image_thumbnail", /\b(thumbnail|banner|poster|cover|flyer|graphic)\b/i],
-    ["motion_graphics", /\b(motion graphic|launch card|remotion|kinetic|logo sting|stat|chapter|promo)\b/i],
-    ["ai_video", /\b(veo|ai video|generate video|voiceover|narrate)\b/i],
-    ["video_edit", /\b(tiktok|reel|short|shorts|clip|trim|cut|caption|subtitle|reframe|9:16|16:9|video|edit)\b/i],
-  ];
-  let workflow = "other";
-  for (const [id, re] of workflowMap) {
-    if (re.test(msg)) {
-      workflow = id;
-      break;
+const CONVERSE_CLASSIFY_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["mode", "needs_agent"],
+  properties: {
+    mode: { type: "string", enum: ["chat", "consult_agent", "creative"] },
+    needs_agent: { type: "boolean" },
+  },
+};
+
+let cachedVisionDirectorNote = "";
+function loadVisionDirectorGuidance(bundleRoot = MODULE_ROOT) {
+  if (cachedVisionDirectorNote) return cachedVisionDirectorNote;
+  for (const root of [bundleRoot, MODULE_ROOT]) {
+    const p = path.join(root, ".agents", "skills", "coedit-vision-director", "SKILL.md");
+    if (!existsSync(p)) continue;
+    try {
+      const raw = readFileSync(p, "utf8");
+      const lines = raw
+        .split(/\r?\n/)
+        .filter((l) => /non-technical|ask 3|platform|mood|story flow|plain-english|live steering/i.test(l))
+        .map((l) => l.replace(/^[-*\s]+/, "").trim())
+        .slice(0, 4);
+      if (lines.length) {
+        cachedVisionDirectorNote = lines.join(" ");
+        return cachedVisionDirectorNote;
+      }
+    } catch {}
+  }
+  cachedVisionDirectorNote =
+    "Use calm, warm plain language with zero jargon. Ask simple questions about platform, mood, story flow, sound, and software when clarifying creative ideas.";
+  return cachedVisionDirectorNote;
+}
+
+export function isTrivialGreeting(text = "") {
+  const clean = String(text || "").trim().toLowerCase().replace(/[!?.]+$/g, "");
+  return /^(hey|hi|hello|yo|hiya|sup|whats up|what's up|good morning|good afternoon|good evening|hola|hey there|hi there)$/.test(clean);
+}
+
+function buildConversationMessages(detail = null, maxItems = 6) {
+  const list = Array.isArray(detail?.messages) ? detail.messages : [];
+  return list
+    .filter((m) => m && (m.role === "user" || m.role === "assistant"))
+    .map((m) => ({
+      role: m.role === "assistant" ? "assistant" : "user",
+      content: truncateWords(String(m.brainSummary || m.content || "").trim(), 220),
+    }))
+    .filter((m) => m.content)
+    .slice(-maxItems);
+}
+
+function combineRecentCreativeGoal(detail = null, userMsg = "") {
+  const current = String(userMsg || "").trim();
+  const prevUserMsgs = (Array.isArray(detail?.messages) ? detail.messages : [])
+    .filter((m) => m && m.role === "user")
+    .map((m) => String(m.content || "").trim())
+    .filter((txt) => txt && !isTrivialGreeting(txt) && txt !== current)
+    .slice(-2);
+  if (!prevUserMsgs.length) return current;
+  return `${current} (earlier context: ${prevUserMsgs.join(" · ")})`.slice(0, 360);
+}
+
+let cachedChatBank = null;
+export function loadChatBank(bundleRoot = MODULE_ROOT) {
+  if (cachedChatBank && bundleRoot === MODULE_ROOT) return cachedChatBank;
+  for (const root of [bundleRoot, MODULE_ROOT]) {
+    const p = path.join(root, "presets", "chat_bank.json");
+    if (!existsSync(p)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(p, "utf8"));
+      if (parsed && typeof parsed === "object" && parsed.categories) {
+        if (root === MODULE_ROOT) cachedChatBank = parsed;
+        return parsed;
+      }
+    } catch {}
+  }
+  return {
+    version: 1,
+    categories: {
+      greeting: ["Hey! Good to see you — what are we creating or figuring out today?"],
+      explore_open: ["Take your time — tell me where you'll post it or what mood you want."],
+      suggest_format_ratio: ["Use 9:16 for TikTok/Reels/Shorts, 16:9 for YouTube, or 4:5 for feed cards."],
+      suggest_style_templates: ["Starters: Kinetic Dark, Warm Gold, Neon Launch, or Clean Editorial."],
+      clip_ingested_summary: ["Clip prepped with audio and scene cuts — want beat-sync or keep original sound?"],
+      pivot_acknowledged: ["Got it — updated {changed_summary}. Want any more adjustments before building?"],
+      consult_handoff_intro: ["Checking with your CLI agent…"],
+      consult_relay_frame: ["Checked with your agent: {answer}"],
+      ready_to_build_nudge: ["Current direction: {pref_summary}. Say build it whenever you're ready."],
+    },
+    word_bank: { transitions: ["Got it", "Sounds good"], confirm_cues: ["Say build it whenever ready."] },
+  };
+}
+
+export function extractPreferencePatch(text = "", { bundleRoot = MODULE_ROOT, coeditRoot = "" } = {}) {
+  const s = String(text || "").trim();
+  if (!s) return {};
+  const low = s.toLowerCase();
+  const patch = {};
+
+  if (/\b9\s*[:x]\s*16\b|\btiktok\b|\breels?\b|\byoutube shorts?\b|\bshorts\b|\bvertical\b/.test(low)) {
+    patch.aspect = "9:16";
+  } else if (/\b16\s*[:x]\s*9\b|\byoutube\b|\bwidescreen\b|\bbanner\b|\bthumbnail\b|\blandscape\b/.test(low)) {
+    patch.aspect = "16:9";
+  } else if (/\b4\s*[:x]\s*5\b|\bportrait\b/.test(low)) {
+    patch.aspect = "4:5";
+  } else if (/\b1\s*[:x]\s*1\b|\bsquare\b/.test(low)) {
+    patch.aspect = "1:1";
+  }
+
+  if (/\btiktok\b/.test(low)) patch.platform = "tiktok";
+  else if (/\breels?\b|\binstagram\b|\big\b/.test(low)) patch.platform = "instagram";
+  else if (/\byoutube\b|\bshorts?\b/.test(low)) patch.platform = "youtube";
+
+  if (/\bwarm[\s_-]*gold\b|\bgold(?:en)?\b/.test(low)) {
+    patch.presetId = "warm-gold";
+    patch.mood = "warm-gold";
+  } else if (/\bkinetic[\s_-]*dark\b|\bdark\b|\bmoody\b|\bcinematic dark\b/.test(low)) {
+    patch.presetId = "kinetic-dark";
+    patch.mood = "kinetic-dark";
+  } else if (/\bneon[\s_-]*launch\b|\bneon\b|\bcyber\b|\bhype\b/.test(low)) {
+    patch.presetId = "neon-launch";
+    patch.mood = "neon-launch";
+  } else if (/\bclean[\s_-]*editorial\b|\beditorial\b|\bminimal\b|\blight theme\b/.test(low)) {
+    patch.presetId = "clean-editorial";
+    patch.mood = "clean-editorial";
+  }
+
+  if (/\b(remove|no|without|drop|disable|off|hide)\s+(?:auto[- ]?)?captions?\b|\bcaptions?\s*(?:off|removed?|none)\b/.test(low)) {
+    patch.captionsKeep = false;
+  } else if (/\b(keep|add|with|include|enable|on)\s+(?:auto[- ]?)?captions?\b/.test(low)) {
+    patch.captionsKeep = true;
+  }
+
+  if (/\b(strip\s*(?:sound|audio)|no\s*sound|mute\s*(?:clip|audio)|remove\s*(?:original\s*)?audio|music\s*only|beat[\s_-]*sync)\b/.test(low)) {
+    patch.audioMode = "beat_sync";
+  } else if (/\b(keep\s*(?:original\s*)?(?:clip\s*)?(?:audio|sound|voice|dialogue)|original\s*(?:audio|sound))\b/.test(low)) {
+    patch.audioMode = "keep";
+  } else if (/\b(voiceover|narration|tts)\b/.test(low)) {
+    patch.audioMode = "voiceover";
+  }
+
+  const lenMatch = /\b(\d{1,3})\s*(?:s|sec|secs|seconds?)\b/.exec(low);
+  if (lenMatch) {
+    const secs = Number(lenMatch[1]);
+    if (secs >= 3 && secs <= 180) patch.lengthSec = secs;
+  }
+
+  const catalog = loadTemplateCatalog(coeditRoot, bundleRoot);
+  const explicitTpl = (catalog.templates || []).find((t) => t?.id && low.includes(t.id.toLowerCase()));
+  if (explicitTpl) {
+    patch.templateId = explicitTpl.id;
+    if (!patch.aspect && explicitTpl.aspect) patch.aspect = explicitTpl.aspect;
+    if (!patch.presetId && explicitTpl.defaultPreset) patch.presetId = explicitTpl.defaultPreset;
+  }
+  return patch;
+}
+
+function pickBankCategoriesForTurn(cleanMsg, { prefPatch = {}, mediaManifest = null, stateCard = null } = {}) {
+  const low = String(cleanMsg || "").toLowerCase();
+  const cats = [];
+  if (isTrivialGreeting(cleanMsg)) cats.push("greeting");
+  if (Object.keys(prefPatch).length > 0 && stateCard?.goal && /\b(actually|instead|switch|change|wait|nevermind|never mind|rather)\b/i.test(low)) {
+    cats.push("pivot_acknowledged");
+  }
+  if (/\b(ratio|aspect|dimension|size|9:16|16:9|4:5|1:1|tiktok|reels|shorts|youtube)\b/i.test(low)) {
+    cats.push("suggest_format_ratio");
+  }
+  if (/\b(template|preset|style|vibe|mood|theme|look)\b/i.test(low)) {
+    cats.push("suggest_style_templates");
+  }
+  if (Array.isArray(mediaManifest?.items) && mediaManifest.items.length > 0) {
+    cats.push("clip_ingested_summary");
+  }
+  if (!cats.length) cats.push("explore_open");
+  if (Object.keys(stateCard?.locked_preferences || {}).length > 0 || Object.keys(prefPatch).length > 0) {
+    cats.push("ready_to_build_nudge");
+  }
+  return [...new Set(cats)];
+}
+
+export async function converseWithBrain({
+  coeditRoot = "",
+  bundleRoot = MODULE_ROOT,
+  slug = "",
+  userMsg = "",
+  detail = null,
+  attachments = [],
+  cardSelections = null,
+  allowCards = false,
+  brainConfig = {},
+  localLlm = null,
+  fetchFn = fetch,
+  env = process.env,
+} = {}) {
+  const cleanMsg = String(userMsg || "").trim();
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+  const hasSelections = Boolean(cardSelections && typeof cardSelections === "object" && Object.keys(cardSelections).length > 0);
+  const mediaCount = (detail?.files?.inputs?.length || 0) + (detail?.files?.preview?.length || 0) + (detail?.files?.outputs?.length || 0);
+  const stateCardBefore = coeditRoot && slug ? readBrainStateCard(coeditRoot, slug) : { locked_preferences: {} };
+  const prefPatch = extractPreferencePatch(cleanMsg, { bundleRoot, coeditRoot });
+  const mergedPrefs = {
+    ...(stateCardBefore?.locked_preferences || {}),
+    ...(hasSelections ? cardSelections : {}),
+    ...prefPatch,
+  };
+  const ingestSummary = formatPreprocessedAssetsSummary(detail?.mediaManifest, { includePromptHints: true });
+  const bank = loadChatBank(bundleRoot);
+  const catalog = loadTemplateCatalog(coeditRoot, bundleRoot);
+  const presets = loadPresetCatalog(coeditRoot, bundleRoot);
+  const history = buildConversationMessages(detail, 6);
+  const historySnippet = history.length
+    ? `\nRecent chat context:\n${history.slice(-4).map((m) => `${m.role === "assistant" ? "CoEdit" : "User"}: ${m.content}`).join("\n")}`
+    : "";
+
+  // Explicit structured card choices or newly uploaded attachments always go directly to creative routing
+  let cls = { ok: false, mode: "creative", needs_agent: false, source: "direct" };
+  if (!hasAttachments && !hasSelections) {
+    const shortFollowup = cleanMsg.split(/\s+/).length <= 4 && !isTrivialGreeting(cleanMsg);
+    const clsContext = shortFollowup && stateCardBefore?.goal ? `Context goal: ${stateCardBefore.goal}\n` : "";
+    const clsMessages = [
+      {
+        role: "system",
+        content: `<task:converse_classify>\nRoute the latest user message cleanly:\n- chat (needs_agent=false): greetings, casual exploring, asking frame ratio/vibes/templates/styles/tips, OR shifting preferences mid-chat ("actually switch to warm gold", "remove captions") while exploring.\n- consult_agent (needs_agent=true): debugging errors, inspecting workspace code/files/logs, OR deep technical/design architecture questions explicitly needing the coding/CLI agent.\n- creative (needs_agent=false): confirmed request to create, build, render, design, edit, or export a video, image, 3D shot, or app action.`,
+      },
+      { role: "user", content: "hey" },
+      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
+      { role: "user", content: "what can you help me make?" },
+      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
+      { role: "user", content: "what aspect ratio should i use for tiktok?" },
+      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
+      { role: "user", content: "what styles or templates do we have?" },
+      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
+      { role: "user", content: "actually switch vibe to warm gold and remove captions for now" },
+      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
+      { role: "user", content: "how should we pace animated callouts and beat cuts for our launch story?" },
+      { role: "assistant", content: "{\"mode\":\"consult_agent\",\"needs_agent\":true}" },
+      { role: "user", content: "check why services/coedit-engine/src/server.mjs returns 403 on OPTIONS" },
+      { role: "assistant", content: "{\"mode\":\"consult_agent\",\"needs_agent\":true}" },
+      { role: "user", content: "can you inspect package.json and tell me why Electron build failed?" },
+      { role: "assistant", content: "{\"mode\":\"consult_agent\",\"needs_agent\":true}" },
+      { role: "user", content: "make something cool" },
+      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
+      { role: "user", content: "create a 15s hype 9:16 tiktok edit for my gym clip" },
+      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
+      { role: "user", content: "let's build a 9:16 launch reel now" },
+      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
+      { role: "user", content: "Design a dark 16:9 YouTube thumbnail with text BRAIN 2" },
+      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
+      { role: "user", content: `${clsContext}Latest user message: ${cleanMsg}` },
+    ];
+    const inf = await runBrainJsonInference({
+      coeditRoot,
+      task: "converse_classify",
+      messages: clsMessages,
+      jsonSchema: CONVERSE_CLASSIFY_SCHEMA,
+      maxTokens: 48,
+      brainMode: brainConfig.brainMode || "auto",
+      brainModel: brainConfig.brainModel || DEFAULT_GEMINI_MODEL,
+      localLlmModel: brainConfig.localLlmModel || "",
+      useOllama: Boolean(brainConfig.useOllama),
+      localLlm,
+      fetchFn,
+      env,
+      timeoutMs: 5000,
+    });
+    if (!inf.ok) {
+      return {
+        kind: "unavailable",
+        source: "direct_handoff",
+        brainUnavailable: true,
+        error: inf.error || "no_llm_configured",
+        decision: {
+          action: "handoff_raw",
+          workflow: "other",
+          skills: [],
+          tools: [],
+          clarify_question: null,
+          choices: [],
+          card: null,
+          templateId: null,
+          presetId: null,
+          agent_brief: cleanMsg,
+        },
+      };
+    }
+    if (inf.data && ["chat", "consult_agent", "creative"].includes(inf.data.mode) && typeof inf.data.needs_agent === "boolean") {
+      cls = { ok: true, mode: inf.data.mode, needs_agent: Boolean(inf.data.needs_agent), source: inf.source };
     }
   }
-  const pb = schema.playbook?.[workflow] || schema.playbook?.other || {};
-  const skills = (pb.default_skills || ["coedit-vision-director", "coedit-visual-qa"]).slice(0, 3);
-  const tools = (pb.default_tools || ["coedit_preflight_check"]).slice(0, 4);
 
-  const isVeryVague =
-    !stateCard?.open_question &&
-    msg.split(/\s+/).length <= 7 &&
-    workflow === "other" &&
-    !/\b(script|csv|ffmpeg|command|code|fix|debug|export)\b/i.test(msg);
-  if (isVeryVague) {
+  // Path 1: Technical or deep design question -> consult the user's selected CLI agent & mediate answer back
+  if (cls.needs_agent || cls.mode === "consult_agent") {
+    const consultBrief = [
+      history.length ? `Conversation context:\n${history.slice(-4).map((m) => `${m.role === "assistant" ? "CoEdit" : "User"}: ${m.content}`).join("\n")}` : "",
+      Object.keys(mergedPrefs).length ? `Current user preferences: ${JSON.stringify(mergedPrefs)}` : "",
+      ingestSummary ? `Preprocessed clips summary:\n${ingestSummary}` : "",
+      `Question from user: ${cleanMsg}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (slug && coeditRoot) {
+      await updateBrainStateCard(coeditRoot, slug, {
+        goal: isTrivialGreeting(cleanMsg) ? stateCardBefore.goal : stateCardBefore.goal || truncateWords(cleanMsg, 100),
+        ...(Object.keys(prefPatch).length ? { locked_preferences: prefPatch } : {}),
+        open_question: null,
+        pushTurn: { user: cleanMsg, action: "consult_agent", outcome: "middleman_consult" },
+      }).catch(() => null);
+    }
     return {
-      action: "ask_user",
-      workflow: "other",
-      skills: ["coedit-vision-director"],
-      tools: ["coedit_preflight_check"],
-      clarify_question: "Are we making a vertical short video (9:16), a widescreen video, or a banner/thumbnail?",
-      choices: ["Vertical Short (9:16)", "Widescreen Video (16:9)", "Thumbnail / Banner", "Motion Launch Card"],
-      card: defaultClarifyCardForPrompt(msg, workflow),
-      agent_brief: "",
+      kind: "consult_agent",
+      source: cls.source,
+      consultPrompt: consultBrief,
+      userMsg: cleanMsg,
     };
   }
 
-  const aspect = /\b(16:9|youtube|banner|landscape|thumbnail)\b/i.test(msg)
-    ? "16:9"
-    : /\b(1:1|square)\b/i.test(msg)
-    ? "1:1"
-    : /\b(4:5|poster)\b/i.test(msg)
-    ? "4:5"
-    : "9:16";
+  // Path 2: Conversational chat / greeting / brainstorming / easy Q&A / preference pivots -> reply via Curated Bank
+  if (cls.mode === "chat") {
+    if (slug && coeditRoot && Object.keys(prefPatch).length > 0) {
+      await updateBrainStateCard(coeditRoot, slug, {
+        locked_preferences: prefPatch,
+      }).catch(() => null);
+    }
+    const isGreet = isTrivialGreeting(cleanMsg);
+    const visionGuidance = isGreet ? "" : ` (${loadVisionDirectorGuidance(bundleRoot)})`;
+    const matchedCats = pickBankCategoriesForTurn(cleanMsg, {
+      prefPatch,
+      mediaManifest: detail?.mediaManifest,
+      stateCard: stateCardBefore,
+    });
+    const bankSamples = matchedCats
+      .flatMap((cat) => (Array.isArray(bank?.categories?.[cat]) ? bank.categories[cat].slice(0, 2) : []))
+      .slice(0, 4);
+    const themeLabels = Object.values(presets?.motion_themes || {})
+      .map((t) => t?.label)
+      .filter(Boolean);
+    const templateLabels = (catalog?.templates || [])
+      .map((t) => `${t.label || t.id} (${t.aspect})`)
+      .slice(0, 5);
+    const plainClipLines = !isGreet && Array.isArray(detail?.mediaManifest?.items)
+      ? detail.mediaManifest.items.slice(0, 4).map((it) => {
+          const bits = [];
+          if (it.width && it.height) bits.push(`${it.width}x${it.height}`);
+          if (Number(it.durationSec) > 0) bits.push(`${Number(it.durationSec).toFixed(1)}s`);
+          if (it.hasAudio) bits.push(Number(it.bpm) > 0 ? `${Math.round(it.bpm)} BPM` : "audio ready");
+          if (it.captionsStatus === "ready") bits.push("captions transcribed");
+          return `- ${it.name || it.relPath}${bits.length ? ` (${bits.join(", ")})` : ""}`;
+        })
+      : [];
+    const describePrefsPlain = (prefsObj = {}) => {
+      const p = [];
+      if (prefsObj.platform) p.push(prefsObj.platform);
+      if (prefsObj.aspect) p.push(prefsObj.aspect);
+      if (prefsObj.mood || prefsObj.presetId) p.push(String(prefsObj.mood || prefsObj.presetId).replace(/-/g, " "));
+      if (prefsObj.templateId) p.push(String(prefsObj.templateId));
+      if (prefsObj.audioMode) p.push(`audio: ${String(prefsObj.audioMode).replace(/_/g, " ")}`);
+      if (prefsObj.captionsKeep === true) p.push("captions kept");
+      else if (prefsObj.captionsKeep === false) p.push("captions off");
+      if (prefsObj.lengthSec) p.push(`${prefsObj.lengthSec}s`);
+      return p.join(", ");
+    };
+    const plainPrefsText = !isGreet ? describePrefsPlain(mergedPrefs) : "";
+    const chatSys = [
+      "You are CoEdit AI — CoEdit Studio's warm, helpful AI middleman.",
+      `Reply naturally like ChatGPT or Gemini in 1-3 plain everyday sentences — adapt a starter from Reply Bank cleanly to match the user's words. Never mention internal tool names, snake_case identifiers, or robotic forms.${visionGuidance}`,
+      bankSamples.length ? `Reply Bank Starters (${matchedCats.join(", ")}):\n${bankSamples.map((b) => `- ${b}`).join("\n")}` : "",
+      !isGreet && themeLabels.length ? `Studio Themes: ${themeLabels.join(", ")} | Starter Templates: ${templateLabels.join("; ")}` : "",
+      plainPrefsText ? `Saved Preferences So Far: ${plainPrefsText}` : "",
+      plainClipLines.length ? `Uploaded Clip Facts:\n${plainClipLines.join("\n")}` : "",
+      "If a question requires inspecting codebase files, logs, or deep creative/technical debugging you cannot verify here, reply ONLY with: [[CONSULT_AGENT]]",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const chatMsgs = [
+      { role: "system", content: chatSys },
+      { role: "user", content: "hey" },
+      { role: "assistant", content: "Hey! Good to see you — what are we creating or working on today?" },
+      { role: "user", content: "any tips to make my reel hook stronger?" },
+      { role: "assistant", content: "Lead with your strongest visual moment in the first 2 seconds and pair it with a bold 2-4 word headline instead of a slow intro. Want to brainstorm a few hooks together?" },
+      { role: "user", content: "actually switch vibe to warm gold and remove captions for now" },
+      { role: "assistant", content: "Got it — switched to Warm Gold with captions off. Want to adjust anything else before we map out a plan?" },
+      ...history.slice(-4),
+      { role: "user", content: cleanMsg },
+    ];
+    const textInf = await runBrainTextInference({
+      coeditRoot,
+      task: "converse_chat",
+      messages: chatMsgs,
+      maxTokens: 135,
+      temperature: 0.1,
+      brainMode: brainConfig.brainMode || "auto",
+      brainModel: brainConfig.brainModel || DEFAULT_GEMINI_MODEL,
+      localLlmModel: brainConfig.localLlmModel || "",
+      useOllama: Boolean(brainConfig.useOllama),
+      localLlm,
+      fetchFn,
+      env,
+      timeoutMs: 6500,
+    });
+    if (textInf.ok && textInf.text) {
+      let cleanReply = textInf.text.trim();
+      if (/\[\[CONSULT_AGENT\]\]/i.test(cleanReply)) {
+        return {
+          kind: "consult_agent",
+          source: textInf.source,
+          consultPrompt: cleanMsg,
+          userMsg: cleanMsg,
+        };
+      }
+      const leakedToolOrTrainingArtifact =
+        /\b(?:inspect|render|create|extract|transcribe|apply|auto|trim|mix|stage|import|acquire|release|update|reset|check|probe|generate|start|wait)_[a-z0-9_]+\b/i.test(cleanReply) ||
+        /\b(?:SECRET LUCKY|DROP READY|COEDIT_)\b/.test(cleanReply) ||
+        /^\s*\{/.test(cleanReply);
+      if (leakedToolOrTrainingArtifact) {
+        const changedPlain = describePrefsPlain(Object.keys(prefPatch).length ? prefPatch : mergedPrefs) || "your style notes";
+        const allPlain = describePrefsPlain(mergedPrefs) || "your current direction";
+        const tplCat = Object.keys(prefPatch).length > 0 ? "pivot_acknowledged" : matchedCats[0] || "explore_open";
+        const starter =
+          (Array.isArray(bank?.categories?.[tplCat]) && bank.categories[tplCat][0]) ||
+          "Got it — updated {changed_summary}. Want to tweak anything else before we draft the plan?";
+        const firstClip = Array.isArray(detail?.mediaManifest?.items) ? detail.mediaManifest.items[0] : null;
+        cleanReply = starter
+          .replace(/\{changed_summary\}/g, changedPlain)
+          .replace(/\{pref_summary\}/g, allPlain)
+          .replace(/\{clip_name\}/g, firstClip?.name || "your clip")
+          .replace(/\{duration\}/g, firstClip?.durationSec ? `${Number(firstClip.durationSec).toFixed(1)}s` : "ready")
+          .replace(/\{audio_note\}/g, firstClip?.hasAudio ? "audio extracted cleanly." : "video frames analyzed.")
+          .replace(/\{captions_note\}/g, firstClip?.captionsStatus === "ready" ? "Captions are ready if you want them." : "");
+      }
+      if (slug && coeditRoot) {
+        await updateBrainStateCard(coeditRoot, slug, {
+          ...(isTrivialGreeting(cleanMsg) ? {} : { goal: stateCardBefore.goal || truncateWords(cleanMsg, 100) }),
+          ...(Object.keys(prefPatch).length ? { locked_preferences: prefPatch } : {}),
+          open_question: null,
+          pushTurn: { user: cleanMsg, action: "chat", outcome: "replied_in_chat" },
+        }).catch(() => null);
+      }
+      return {
+        kind: "chat",
+        source: textInf.source,
+        reply: cleanReply,
+        preferences: mergedPrefs,
+      };
+    }
+  }
 
-  const tplMatch = matchStarterTemplate({
-    prompt: msg,
-    workflowId: workflow === "image_thumbnail" ? "thumbnail_poster" : workflow === "motion_graphics" ? "motion_launch" : "",
-    answers: { aspect, mood: stateCard?.locked?.mood || "clean" },
-    media: detail?.files?.inputs || [],
-    catalog,
-    presets,
+  // Path 3: Creative task / edit / vague project exploration -> trained Brain 2.1 <task:route>
+  if (slug && coeditRoot && Object.keys(prefPatch).length > 0) {
+    await updateBrainStateCard(coeditRoot, slug, {
+      locked_preferences: prefPatch,
+    }).catch(() => null);
+  }
+  const combinedGoal = isTrivialGreeting(cleanMsg) ? cleanMsg : combineRecentCreativeGoal(detail, cleanMsg);
+  const routed = await mediateUserTurn({
+    coeditRoot,
+    bundleRoot,
+    slug,
+    userMsg: combinedGoal,
+    detail,
+    allowCards,
+    brainConfig,
+    localLlm,
+    fetchFn,
+    env,
   });
-
-  if (hasOutputs && /\b(darker|brighter|gold|blue|shorter|longer|punchier|change|tweak|redo|fix text|caption)\b/i.test(msg)) {
-    return {
-      action: "steer_agent",
-      workflow: workflow === "other" ? stateCard?.locked?.workflow || "video_edit" : workflow,
-      skills,
-      tools,
-      clarify_question: null,
-      choices: [],
-      agent_brief: `Apply user adjustment safely inside working/ (${aspect} target framing): ${msg}`,
-    };
-  }
-
-  if (workflow === "pc_app_control") {
-    return {
-      action: "control_app",
-      workflow,
-      skills,
-      tools,
-      clarify_question: null,
-      choices: [],
-      agent_brief: `Verify consent and app readiness before executing desktop action: ${msg}`,
-    };
-  }
-
-  if (tplMatch) {
-    return {
-      action: "run_preset_recipe",
-      workflow,
-      skills,
-      tools,
-      clarify_question: null,
-      choices: [],
-      templateId: tplMatch.template.id,
-      presetId: tplMatch.presetId,
-      agent_brief: `Populate template '${tplMatch.template.id}' with preset '${tplMatch.presetId}' (${aspect}) from prompt: ${truncateWords(msg, 180)}`,
-    };
-  }
-
-  if (workflow === "other" && !hasInputs) {
-    return {
-      action: "handoff_raw",
-      workflow: "other",
-      skills,
-      tools,
-      clarify_question: null,
-      choices: [],
-      agent_brief: `Pass request directly to agent cleanly: ${msg}`,
-    };
-  }
-
   return {
-    action: "dispatch_agent",
-    workflow,
-    skills,
-    tools,
-    clarify_question: null,
-    choices: [],
-    agent_brief: `Workflow=${workflow}, aspect=${aspect}${hasInputs ? ", using uploaded inputs/" : ""}. Use inferred skills cleanly and verify output with Vision QA: ${truncateWords(msg, 240)}`,
+    kind: routed.decision?.action === "ask_user" ? "clarify" : "creative",
+    ...routed,
+    combinedGoal,
   };
 }
 
@@ -907,26 +1350,26 @@ export async function mediateUserTurn({
   slug = "",
   userMsg = "",
   detail = null,
+  allowCards = false,
   brainConfig = {},
   localLlm = null,
   fetchFn = fetch,
   env = process.env,
 } = {}) {
   const schema = loadBrainPlaybookSchema(bundleRoot);
-  const presets = loadPresetCatalog({ coeditRoot, bundleRoot });
-  const catalog = loadTemplateCatalog({ coeditRoot, bundleRoot });
   const stateCard = readBrainStateCard(coeditRoot, slug);
-  const fallback = heuristicRouteTurn({ userMsg, stateCard, detail, schema, presets, catalog });
 
   const mediaSummary = [...(detail?.files?.inputs || []), ...(detail?.files?.preview || []), ...(detail?.files?.outputs || [])]
     .slice(0, 8)
     .map((f) => ({ relPath: f.relPath || `${f.bucket}/${f.name}`, kind: f.kind || "other" }));
+  const ingestMeta = formatPreprocessedAssetsSummary(detail?.mediaManifest, { includePromptHints: false });
 
   const reqPayload = JSON.stringify({
     task: "route",
     input: {
       state_card: stateCard,
       media: mediaSummary,
+      ...(ingestMeta ? { preprocessed_summary: ingestMeta } : {}),
       user_msg: String(userMsg || ""),
     },
   });
@@ -944,47 +1387,66 @@ export async function mediateUserTurn({
     localLlm,
     fetchFn,
     env,
-    timeoutMs: 5500,
+    timeoutMs: 8500,
   });
+
+  if (!inf.ok || !inf.data || !schema.closed_actions.includes(inf.data.action)) {
+    return {
+      ok: true,
+      source: "direct_handoff",
+      brainUnavailable: true,
+      error: inf.error || "no_llm_configured",
+      decision: {
+        action: "handoff_raw",
+        workflow: stateCard?.locked?.workflow || "other",
+        skills: [],
+        tools: [],
+        clarify_question: null,
+        choices: [],
+        card: null,
+        templateId: null,
+        presetId: null,
+        agent_brief: String(userMsg || "").trim(),
+      },
+    };
+  }
 
   const validSkills = new Set(schema.skills || []);
   const validTools = new Set(schema.tools || []);
-  let decision = fallback;
-  let source = "playbook";
+  const raw = inf.data;
+  const wf = schema.workflows.includes(raw.workflow) ? raw.workflow : stateCard?.locked?.workflow || "other";
+  const pb = schema.playbook?.[wf] || schema.playbook?.other || {};
+  const modelSkills = Array.isArray(raw.skills)
+    ? raw.skills.filter((s) => !validSkills.size || validSkills.has(s)).slice(0, 3)
+    : [];
+  const modelTools = Array.isArray(raw.tools)
+    ? raw.tools.filter((t) => !validTools.size || validTools.has(t)).slice(0, 4)
+    : [];
+  const skills = modelSkills.length ? modelSkills : (pb.default_skills || []).slice(0, 3);
+  const tools = modelTools.length ? modelTools : (pb.default_tools || []).slice(0, 4);
 
-  if (inf.ok && inf.data && schema.closed_actions.includes(inf.data.action)) {
-    const raw = inf.data;
-    const wf = schema.workflows.includes(raw.workflow) ? raw.workflow : fallback.workflow;
-    const skills = Array.isArray(raw.skills)
-      ? raw.skills.filter((s) => !validSkills.size || validSkills.has(s)).slice(0, 3)
-      : fallback.skills;
-    const tools = Array.isArray(raw.tools)
-      ? raw.tools.filter((t) => !validTools.size || validTools.has(t)).slice(0, 4)
-      : fallback.tools;
-    const isAsk = raw.action === "ask_user";
-    const question = isAsk ? String(raw.clarify_question || fallback.clarify_question || "Could you clarify what format you want?").trim() : null;
-    const choices = isAsk
-      ? (Array.isArray(raw.choices) && raw.choices.length >= 2 ? raw.choices : ["Vertical Short (9:16)", "Widescreen (16:9)", "Banner / Thumbnail"]).slice(0, 4)
-      : [];
-    const card = isAsk ? normalizeBrainCard(raw.card) || defaultClarifyCardForPrompt(userMsg, wf) : null;
-    const brief = isAsk ? "" : String(raw.agent_brief || fallback.agent_brief).trim().slice(0, 480);
+  const isAsk = raw.action === "ask_user";
+  const question = isAsk ? String(raw.clarify_question || "Tell me a bit more about what we're creating — like where it's going or the vibe you have in mind?").trim() : null;
+  const choices = isAsk
+    ? (Array.isArray(raw.choices) && raw.choices.length >= 2 ? raw.choices : ["Vertical Short (9:16)", "Widescreen (16:9)", "Thumbnail / Banner"]).slice(0, 4)
+    : [];
+  const card = isAsk && allowCards ? normalizeBrainCard(raw.card) || defaultClarifyCardForPrompt(userMsg, wf) : null;
+  const brief = isAsk ? "" : String(raw.agent_brief || truncateWords(userMsg, 240)).trim().slice(0, 480);
 
-    if (!isAsk ? Boolean(brief) : Boolean(question)) {
-      decision = {
-        action: raw.action,
-        workflow: wf,
-        skills: skills.length ? skills : fallback.skills,
-        tools: tools.length ? tools : fallback.tools,
-        clarify_question: question,
-        choices,
-        card,
-        agent_brief: brief,
-        templateId: raw.template_id || raw.templateId || fallback.templateId || null,
-        presetId: raw.preset_id || raw.presetId || fallback.presetId || null,
-      };
-      source = inf.source;
-    }
-  }
+  const decision = {
+    action: raw.action,
+    workflow: wf,
+    skills,
+    tools,
+    clarify_question: question,
+    choices,
+    card,
+    agent_brief: brief,
+    templateId: raw.template_id || raw.templateId || null,
+    presetId: raw.preset_id || raw.presetId || null,
+    reason: typeof raw.reason === "string" ? raw.reason.trim().slice(0, 200) : "",
+  };
+  const source = inf.source;
 
   if (slug && coeditRoot) {
     await updateBrainStateCard(coeditRoot, slug, {
@@ -1000,9 +1462,9 @@ export async function mediateUserTurn({
 
 const THINK_PHRASES = [
   "Checking your files and workspace setup…",
-  "Choosing the cleanest layout and pacing steps…",
-  "Framing typography and visuals inside safe zones…",
-  "Running automated visual and audio checks…",
+  "Coordinating tools and rendering steps…",
+  "Checking output frames and audio levels…",
+  "Running final verification checks…",
 ];
 
 export async function narrateLiveProgress({
@@ -1022,24 +1484,29 @@ export async function narrateLiveProgress({
   const schema = loadBrainPlaybookSchema(bundleRoot);
   const runningTool = [...(activeTools || [])].reverse().find((t) => String(t?.state || "").toLowerCase() === "active" || String(t?.state || "").toLowerCase() === "running");
   const toolNames = [...new Set((activeTools || []).map((t) => String(t?.name || "")).filter(Boolean))];
-  const fallback = {
+  const neutralStatus = {
     pulse: runningTool
       ? `Working through ${String(runningTool.name).replaceAll("_", " ")}…`
       : THINK_PHRASES[tickIndex % THINK_PHRASES.length],
-    thinkingTitle: runningTool ? `Step: ${String(runningTool.name).replaceAll("_", " ")}` : "Thinking through your edit",
+    thinkingTitle: runningTool ? `Running ${String(runningTool.name).replaceAll("_", " ")}` : "Working on your request",
     steps: [
-      `Understood goal: ${truncateWords(userGoal || "your creative request", 58)}`,
-      skills.length ? `Applied workflow guidance (${skills.slice(0, 2).join(", ")})` : `Matched ${workflowId} workflow playbook`,
+      `Goal: ${truncateWords(userGoal || "your creative request", 58)}`,
+      ...(skills.length ? [`Skills: ${skills.slice(0, 3).join(", ")}`] : []),
       toolNames.length
-        ? `Running tools: ${toolNames.slice(-3).join(", ")}`
-        : "Preparing clean preview and verifying visual quality",
+        ? `Active tools: ${toolNames.slice(-3).join(", ")}`
+        : "Coordinating engine tools",
     ],
-    why: `Using CoEdit's ${workflowId.replaceAll("_", " ")} playbook${skills.length ? ` (${skills[0]})` : ""} so the preview renders cleanly and passes Vision QA.`,
-    source: "playbook",
+    why: runningTool
+      ? `Running ${runningTool.name} to advance this step cleanly.`
+      : "Coordinating agent work toward preview and Vision QA.",
+    source: "status",
   };
 
-  const canUseLlm = Boolean(localLlm && localLlm.getStatus?.().running);
-  if (!canUseLlm) return fallback;
+  const st = localLlm && typeof localLlm.getStatus === "function" ? localLlm.getStatus() : {};
+  const pausedForRender = Boolean(st.pausedForRender);
+  const mode = normalizeBrainMode(brainConfig.brainMode || "auto");
+  const canTryModel = !pausedForRender && mode !== "cli_planner" && (Boolean(localLlm) || mode === "gemini");
+  if (!canTryModel) return neutralStatus;
 
   const inf = await runBrainJsonInference({
     coeditRoot,
@@ -1050,23 +1517,26 @@ export async function narrateLiveProgress({
       input: { user_goal: userGoal, active_workflow: workflowId, selected_skills: skills, live_tools: activeTools.slice(-4), elapsed_s: elapsedSec },
     })}`,
     jsonSchema: schema.task_schemas?.think || null,
-    brainMode: brainConfig.brainMode || "auto",
+    brainMode: mode,
+    brainModel: brainConfig.brainModel || DEFAULT_GEMINI_MODEL,
+    localLlmModel: brainConfig.localLlmModel || "",
+    useOllama: Boolean(brainConfig.useOllama),
     localLlm,
     fetchFn,
     env,
-    timeoutMs: 2800,
+    timeoutMs: 3200,
   });
 
   if (inf.ok && inf.data && typeof inf.data.pulse === "string" && Array.isArray(inf.data.steps) && inf.data.steps.length) {
     return {
       pulse: String(inf.data.pulse).trim().slice(0, 72),
-      thinkingTitle: String(inf.data.thinking_title || fallback.thinkingTitle).trim().slice(0, 64),
+      thinkingTitle: String(inf.data.thinking_title || neutralStatus.thinkingTitle).trim().slice(0, 64),
       steps: inf.data.steps.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 5),
-      why: String(inf.data.why || fallback.why).trim().slice(0, 240),
+      why: String(inf.data.why || neutralStatus.why).trim().slice(0, 240),
       source: inf.source,
     };
   }
-  return fallback;
+  return neutralStatus;
 }
 
 export function buildAuthoritativeAgentJson({ detail = null, status = "SUCCESS", errorDetail = "", tools = [] } = {}) {
@@ -1120,7 +1590,7 @@ export function buildAuthoritativeAgentJson({ detail = null, status = "SUCCESS",
   };
 }
 
-export function enforceReplyGrounding(summaryText = "", agentJson = {}) {
+export function enforceReplyGrounding(summaryText = "", agentJson = {}, replyTemplate = "") {
   const allowed = new Set();
   for (const listKey of ["preview_files", "output_files"]) {
     for (const p of agentJson[listKey] || []) {
@@ -1137,11 +1607,15 @@ export function enforceReplyGrounding(summaryText = "", agentJson = {}) {
   const qaFailed = Boolean(agentJson?.qa?.checked && !agentJson?.qa?.passed);
   const failed = agentJson?.status === "failed" || agentJson?.status === "blocked";
   const falseQa = (qaFailed || failed) && /\b(qa passed|verified ready|delivered cleanly|ready to publish)\b/i.test(summaryText);
+  const templateMismatch =
+    (failed && (replyTemplate === "success_final" || replyTemplate === "success_preview")) ||
+    ((agentJson?.status === "preview_ready" || agentJson?.status === "delivered") && replyTemplate === "error_explain");
   return {
-    grounded: ungrounded.length === 0 && !falseQa && !unresolvedTemplate,
+    grounded: ungrounded.length === 0 && !falseQa && !unresolvedTemplate && !templateMismatch,
     ungrounded,
     unresolvedTemplate,
     falseQa,
+    templateMismatch,
   };
 }
 
@@ -1151,7 +1625,7 @@ function deterministicPlainReply(agentJson, rawText = "", errDetail = "") {
       replyTemplate: "success_final",
       summary: `Done — your finished file is ready at ${agentJson.output_files[0]} and passed quality checks.`,
       nextChoices: agentJson.next_actions,
-      source: "template",
+      source: "grounding_fallback",
     };
   }
   if (agentJson.status === "preview_ready" && agentJson.preview_files.length) {
@@ -1159,7 +1633,7 @@ function deterministicPlainReply(agentJson, rawText = "", errDetail = "") {
       replyTemplate: "success_preview",
       summary: `Your preview draft is ready at ${agentJson.preview_files[0]}. Look it over before running the full final render.`,
       nextChoices: agentJson.next_actions,
-      source: "template",
+      source: "grounding_fallback",
     };
   }
   if (agentJson.status === "failed" || agentJson.status === "blocked" || errDetail) {
@@ -1180,7 +1654,7 @@ function deterministicPlainReply(agentJson, rawText = "", errDetail = "") {
       replyTemplate: "error_explain",
       summary: human,
       nextChoices: agentJson.next_actions.length ? agentJson.next_actions : ["Retry", "Explain Error"],
-      source: "playbook",
+      source: "grounding_fallback",
     };
   }
   const cleanRaw = truncateWords(String(rawText || "").replace(/[#*`]/g, " "), 240);
@@ -1201,6 +1675,7 @@ export async function mediateAgentOutcome({
   errDetail = "",
   tools = [],
   detail = null,
+  turnKind = "build",
   brainConfig = {},
   localLlm = null,
   fetchFn = fetch,
@@ -1208,57 +1683,107 @@ export async function mediateAgentOutcome({
 } = {}) {
   const schema = loadBrainPlaybookSchema(bundleRoot);
   const agentJson = buildAuthoritativeAgentJson({ detail, status, errorDetail: errDetail, tools });
+  const mode = normalizeBrainMode(brainConfig.brainMode || "auto");
 
-  // Fixed fast template when output / preview + status are clear & verified
-  if (agentJson.status === "delivered" || agentJson.status === "preview_ready") {
-    const templated = deterministicPlainReply(agentJson, rawText, errDetail);
-    return { ...templated, agentJson, rawContent: rawText };
+  // Technical consultation answer from CLI agent -> relay clearly & conversationally in CoEdit AI's voice
+  if (turnKind === "consult" && String(status).toUpperCase() !== "ERROR" && String(rawText || "").trim()) {
+    const cleanAgentText = String(rawText || "").trim();
+    if (mode !== "cli_planner") {
+      const relayInf = await runBrainTextInference({
+        coeditRoot,
+        task: "converse_chat",
+        systemText:
+          "You are CoEdit AI relaying a technical answer checked by your CLI agent. Rewrite agent_findings into clear, friendly ChatGPT/Gemini-style prose. Keep file paths, symbols, commands, and facts strictly faithful to agent_findings and never invent paths or run results not present there.",
+        userText: `User question: ${userGoal}\n\nAgent findings:\n${cleanAgentText.slice(0, 2200)}`,
+        maxTokens: 220,
+        temperature: 0.2,
+        brainMode: mode,
+        brainModel: brainConfig.brainModel || DEFAULT_GEMINI_MODEL,
+        localLlmModel: brainConfig.localLlmModel || "",
+        useOllama: Boolean(brainConfig.useOllama),
+        localLlm,
+        fetchFn,
+        env,
+        timeoutMs: 7500,
+      });
+      if (relayInf.ok && relayInf.text && relayInf.text.trim().length >= 8) {
+        const candidate = relayInf.text.trim();
+        const lowAllowed = `${userGoal}\n${cleanAgentText}`.toLowerCase();
+        const items = [...candidate.matchAll(CONSULT_PATH_OR_SYMBOL_RE)]
+          .map((m) => (m[1] || m[0] || "").replace(/\(\)$/, "").trim().toLowerCase())
+          .filter(Boolean);
+        const ungrounded = items.filter((item) => !lowAllowed.includes(item) && !lowAllowed.includes(path.basename(item)));
+        if (ungrounded.length === 0) {
+          return {
+            replyTemplate: "custom",
+            summary: candidate.slice(0, 700),
+            nextChoices: [],
+            nextCard: null,
+            agentJson,
+            rawContent: cleanAgentText,
+            source: relayInf.source,
+          };
+        }
+      }
+    }
+    return {
+      replyTemplate: "custom",
+      summary: cleanAgentText.slice(0, 1200),
+      nextChoices: [],
+      nextCard: null,
+      agentJson,
+      rawContent: cleanAgentText,
+      source: "agent_passthrough",
+    };
   }
 
-  const fallback = deterministicPlainReply(agentJson, rawText, errDetail);
-  const canTryLlm = agentJson.status === "failed" || String(rawText || "").length > 340;
-  if (!canTryLlm) {
-    return { ...fallback, agentJson, rawContent: rawText };
-  }
+  const safetyFallback = deterministicPlainReply(agentJson, rawText, errDetail);
 
-  const inf = await runBrainJsonInference({
-    coeditRoot,
-    task: "reply",
-    systemText: buildBrainSystemPrompt(schema, "reply"),
-    userText: `<task:reply>\n${JSON.stringify({
+  if (mode !== "cli_planner") {
+    const inf = await runBrainJsonInference({
+      coeditRoot,
       task: "reply",
-      input: {
-        user_goal: userGoal,
-        agent_json: agentJson,
-      },
-    })}`,
-    jsonSchema: schema.task_schemas?.reply || null,
-    brainMode: brainConfig.brainMode || "auto",
-    brainModel: brainConfig.brainModel || DEFAULT_GEMINI_MODEL,
-    localLlmModel: brainConfig.localLlmModel || "",
-    useOllama: Boolean(brainConfig.useOllama),
-    localLlm,
-    fetchFn,
-    env,
-    timeoutMs: 4500,
-  });
+      systemText: buildBrainSystemPrompt(schema, "reply"),
+      userText: `<task:reply>\n${JSON.stringify({
+        task: "reply",
+        input: {
+          user_goal: userGoal,
+          agent_json: agentJson,
+        },
+      })}`,
+      jsonSchema: schema.task_schemas?.reply || null,
+      brainMode: mode,
+      brainModel: brainConfig.brainModel || DEFAULT_GEMINI_MODEL,
+      localLlmModel: brainConfig.localLlmModel || "",
+      useOllama: Boolean(brainConfig.useOllama),
+      localLlm,
+      fetchFn,
+      env,
+      timeoutMs: 7000,
+    });
 
-  if (inf.ok && inf.data && typeof inf.data.summary === "string" && inf.data.summary.trim().length >= 8) {
-    const check = enforceReplyGrounding(inf.data.summary, agentJson);
-    if (check.grounded) {
-      return {
-        replyTemplate: schema.reply_templates.includes(inf.data.reply_template) ? inf.data.reply_template : fallback.replyTemplate,
-        summary: inf.data.summary.trim().slice(0, 320),
-        nextChoices: Array.isArray(inf.data.next_choices) ? inf.data.next_choices.map((s) => String(s)).filter(Boolean).slice(0, 3) : fallback.nextChoices,
-        nextCard: normalizeBrainCard(inf.data.next_card),
-        agentJson,
-        rawContent: rawText,
-        source: inf.source,
-      };
+    if (inf.ok && inf.data && typeof inf.data.summary === "string" && inf.data.summary.trim().length >= 8) {
+      const candidateTpl = schema.reply_templates.includes(inf.data.reply_template)
+        ? inf.data.reply_template
+        : safetyFallback.replyTemplate;
+      const check = enforceReplyGrounding(inf.data.summary, agentJson, candidateTpl);
+      if (check.grounded) {
+        return {
+          replyTemplate: candidateTpl,
+          summary: inf.data.summary.trim().slice(0, 320),
+          nextChoices: Array.isArray(inf.data.next_choices)
+            ? inf.data.next_choices.map((s) => String(s)).filter(Boolean).slice(0, 3)
+            : safetyFallback.nextChoices,
+          nextCard: normalizeBrainCard(inf.data.next_card),
+          agentJson,
+          rawContent: rawText,
+          source: inf.source,
+        };
+      }
     }
   }
 
-  return { ...fallback, nextCard: null, agentJson, rawContent: rawText };
+  return { ...safetyFallback, nextCard: null, agentJson, rawContent: rawText };
 }
 
 const DIRECT_SAFE_TOOLS = new Set([
@@ -1269,6 +1794,8 @@ const DIRECT_SAFE_TOOLS = new Set([
   "auto_cut_to_beats",
   "mix_audio_duck_normalize",
   "create_thumbnail_or_poster",
+  "create_media_proxy",
+  "extract_audio_from_media",
   "transcribe_captions",
   "export_timeline_interchange",
   "inspect_video_qc",
@@ -1299,6 +1826,8 @@ function resolveProjectToolArgs(args, coeditRoot, slug) {
   const pathKeys = new Set([
     "output_path",
     "output_png",
+    "output_audio_path",
+    "strip_video_path",
     "html_path",
     "subtitle_path",
     "video_path",
@@ -1329,7 +1858,9 @@ function resolveProjectToolArgs(args, coeditRoot, slug) {
       const clean = v.trim().replaceAll("\\", "/");
       const abs = clean.startsWith("projects/") ? resolveInside(coeditRoot, clean) : resolveInside(projDir, clean);
       if (abs) {
-        if (k === "output_path" || k === "output_png") mkdirSync(path.dirname(abs), { recursive: true });
+        if (k === "output_path" || k === "output_png" || k === "output_audio_path" || k === "strip_video_path") {
+          mkdirSync(path.dirname(abs), { recursive: true });
+        }
         out[k] = abs;
       } else {
         out[k] = v;
@@ -1404,7 +1935,7 @@ export async function runBrainToolChain({
         localLlm,
         fetchFn,
         env,
-        timeoutMs: 4500,
+        timeoutMs: 7500,
       });
       if (!inf.ok || !inf.data) {
         return { ok: false, fallbackToCli: true, reason: "tool_call_inference_failed", trace };

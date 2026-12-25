@@ -1355,6 +1355,227 @@ def export_timeline_interchange(
     return res
 
 
+def _verify_project_containment(source_path: Path, target_path: Path) -> str | None:
+    """Reject symlinks and keep outputs within the owning project root when source lives under projects/<slug>."""
+    if source_path.is_symlink() or target_path.is_symlink():
+        return "unsafe_symlink"
+    try:
+        projects_root = (get_coedit_root() / "projects").resolve()
+        resolved_src = source_path.resolve()
+    except OSError:
+        return "unsafe_path"
+    if resolved_src.is_relative_to(projects_root):
+        rel = resolved_src.relative_to(projects_root).parts
+        if rel:
+            proj_dir = (projects_root / rel[0]).resolve()
+            try:
+                resolved_dst = target_path.resolve()
+            except OSError:
+                return "unsafe_path_outside_project"
+            if not resolved_dst.is_relative_to(proj_dir):
+                return "unsafe_path_outside_project"
+            cur = target_path
+            while cur != proj_dir and cur != cur.parent:
+                if cur.is_symlink():
+                    return "unsafe_symlink"
+                cur = cur.parent
+    return None
+
+
+@mcp.tool()
+def extract_audio_from_media(
+    media_path: str,
+    output_audio_path: str,
+    output_format: str = "m4a",
+    strip_video_path: str | None = None,
+) -> dict[str, Any]:
+    """Extract clean audio (.m4a or .wav) from a video/audio file and optionally write a silent video-only copy."""
+    src = Path(media_path)
+    if src.is_symlink():
+        return {"ok": False, "error": "unsafe_symlink", "path": media_path}
+    if not src.exists():
+        return {"ok": False, "error": "file_not_found", "path": media_path}
+
+    fmt = str(output_format or "m4a").strip().lower().lstrip(".")
+    if fmt not in {"m4a", "wav"}:
+        return {"ok": False, "error": "unsupported_audio_format", "output_format": output_format}
+
+    out_audio = Path(output_audio_path)
+    err_audio = _verify_project_containment(src, out_audio)
+    if err_audio:
+        return {"ok": False, "error": err_audio, "path": output_audio_path}
+
+    out_vid: Path | None = Path(strip_video_path) if strip_video_path else None
+    if out_vid is not None:
+        err_vid = _verify_project_containment(src, out_vid)
+        if err_vid:
+            return {"ok": False, "error": err_vid, "path": strip_video_path}
+
+    probe = probe_media(str(src))
+    if not probe.get("ok"):
+        return probe
+    if not probe.get("has_audio"):
+        return {
+            "ok": True,
+            "has_audio": False,
+            "has_video": bool(probe.get("has_video")),
+            "skipped": "no_audio_stream",
+            "path": str(src.resolve()),
+        }
+
+    ffmpeg = _ffmpeg()
+    out_audio.parent.mkdir(parents=True, exist_ok=True)
+    stream_copied = False
+    try:
+        if fmt == "m4a" and str(probe.get("audio_codec") or "").lower() == "aac":
+            copy_res = subprocess.run(
+                [ffmpeg, "-y", "-i", str(src), "-vn", "-c:a", "copy", "-movflags", "+faststart", str(out_audio)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if copy_res.returncode == 0 and out_audio.is_file() and out_audio.stat().st_size > 0:
+                stream_copied = True
+            else:
+                subprocess.run(
+                    [
+                        ffmpeg, "-y", "-i", str(src), "-vn",
+                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                        "-movflags", "+faststart", str(out_audio),
+                    ],
+                    capture_output=True, text=True, check=True, timeout=180,
+                )
+        elif fmt == "m4a":
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-i", str(src), "-vn",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                    "-movflags", "+faststart", str(out_audio),
+                ],
+                capture_output=True, text=True, check=True, timeout=180,
+            )
+        else:
+            subprocess.run(
+                [ffmpeg, "-y", "-i", str(src), "-vn", "-c:a", "pcm_s16le", "-ar", "16000", "-ac", "1", str(out_audio)],
+                capture_output=True, text=True, check=True, timeout=180,
+            )
+
+        audio_probe = _verify_media_output(out_audio, require_audio=True)
+        if not audio_probe.get("ok"):
+            return audio_probe
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "has_audio": True,
+            "has_video": bool(probe.get("has_video")),
+            "audio_path": str(out_audio.resolve()),
+            "audio_format": fmt,
+            "audio_codec": audio_probe.get("audio_codec"),
+            "sample_rate": audio_probe.get("sample_rate"),
+            "duration_sec": audio_probe.get("duration_sec"),
+            "size_bytes": audio_probe.get("size_bytes"),
+            "stream_copied": stream_copied,
+        }
+
+        if out_vid is not None and probe.get("has_video"):
+            out_vid.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [
+                    ffmpeg, "-y", "-i", str(src),
+                    "-map", "0:v:0", "-c:v", "copy", "-an",
+                    "-movflags", "+faststart", str(out_vid),
+                ],
+                capture_output=True, text=True, check=True, timeout=180,
+            )
+            vid_probe = _verify_media_output(out_vid, require_video=True)
+            if not vid_probe.get("ok"):
+                return vid_probe
+            result["stripped_video_path"] = str(out_vid.resolve())
+            result["stripped_has_audio"] = bool(vid_probe.get("has_audio"))
+
+        return result
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "ffmpeg_timeout", "output_path": str(out_audio)}
+    except subprocess.CalledProcessError as exc:
+        return {"ok": False, "error": "ffmpeg_failed", "stderr_tail": (exc.stderr or "")[-2000:]}
+
+
+@mcp.tool()
+def create_media_proxy(
+    video_path: str,
+    output_path: str,
+    max_short_side: int = 540,
+    fps: int = 24,
+) -> dict[str, Any]:
+    """Create a fast preview proxy (default 540p @ 24fps) preserving orientation for oversized source clips."""
+    if int(max_short_side or 0) < 120 or int(fps or 0) <= 0:
+        return {"ok": False, "error": "invalid_proxy_settings", "max_short_side": max_short_side, "fps": fps}
+
+    src = Path(video_path)
+    if src.is_symlink():
+        return {"ok": False, "error": "unsafe_symlink", "path": video_path}
+    if not src.exists():
+        return {"ok": False, "error": "file_not_found", "path": video_path}
+
+    out = Path(output_path)
+    err_out = _verify_project_containment(src, out)
+    if err_out:
+        return {"ok": False, "error": err_out, "path": output_path}
+
+    probe = probe_media(str(src))
+    if not probe.get("ok"):
+        return probe
+    if not probe.get("has_video"):
+        return {"ok": False, "error": "no_video_stream", "path": video_path}
+
+    src_w = int(probe.get("width") or 0)
+    src_h = int(probe.get("height") or 0)
+    target_short = max(120, int(max_short_side) - (int(max_short_side) % 2))
+    target_fps = max(1, int(fps))
+
+    if src_w > 0 and src_h > 0:
+        short = min(src_w, src_h)
+        clamped_short = min(short, target_short)
+        ratio = float(clamped_short) / float(short)
+        out_w = max(2, int(round((src_w * ratio) / 2.0)) * 2)
+        out_h = max(2, int(round((src_h * ratio) / 2.0)) * 2)
+        vf = f"scale={out_w}:{out_h},setsar=1,fps={target_fps},format=yuv420p"
+    else:
+        vf = f"scale=-2:{target_short},setsar=1,fps={target_fps},format=yuv420p"
+
+    ffmpeg = _ffmpeg()
+    enc_args = select_h264_encoder_args(ffmpeg, quality="preview")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-y", "-i", str(src), "-vf", vf, *enc_args]
+    if probe.get("has_audio"):
+        cmd += ["-c:a", "aac", "-b:a", "128k"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-movflags", "+faststart", str(out)]
+
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=240)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "ffmpeg_timeout", "output_path": str(out)}
+    except subprocess.CalledProcessError as exc:
+        return {"ok": False, "error": "ffmpeg_failed", "stderr_tail": (exc.stderr or "")[-2000:]}
+
+    final_probe = _verify_media_output(out, require_video=True)
+    if not final_probe.get("ok"):
+        return final_probe
+    return {
+        "ok": True,
+        "output_path": str(out.resolve()),
+        "width": final_probe.get("width"),
+        "height": final_probe.get("height"),
+        "fps": final_probe.get("fps"),
+        "duration_sec": final_probe.get("duration_sec"),
+        "size_bytes": final_probe.get("size_bytes"),
+        "source_width": src_w,
+        "source_height": src_h,
+    }
+
+
 def main() -> None:
     mcp.run(transport="stdio")
 

@@ -120,15 +120,18 @@ export class LocalLlmManager {
     spawnFn = spawn,
     fetchFn = fetch,
     env = process.env,
+    suppressAutoStart = false,
   } = {}) {
     this.coeditRoot = coeditRoot;
     this.bundleRoot = bundleRoot;
     this.spawnFn = spawnFn;
     this.fetchFn = fetchFn;
     this.env = env;
+    this.suppressAutoStart = Boolean(suppressAutoStart);
 
     this.proc = null;
     this.baseUrl = "";
+    this.healthy = false;
     this.apiKey = "";
     this.activeModelPath = "";
     this.activeModelId = "";
@@ -185,7 +188,7 @@ export class LocalLlmManager {
   getStatus({ includeModels = true } = {}) {
     const llamaServerPath = this.findLlamaServer();
     const models = includeModels ? discoverBrainModels({ coeditRoot: this.coeditRoot, bundleRoot: this.bundleRoot, env: this.env }) : [];
-    const running = Boolean(this.baseUrl && (this.proc ? !this.proc.killed : true));
+    const running = Boolean(this.baseUrl && this.healthy && (this.proc ? !this.proc.killed : true));
     return {
       llamaServerAvailable: Boolean(llamaServerPath),
       llamaServerPath: llamaServerPath || null,
@@ -205,11 +208,16 @@ export class LocalLlmManager {
   async ensureStarted({ modelId = "", modelPath = "", mockBaseUrl = "" } = {}) {
     if (mockBaseUrl) {
       this.baseUrl = String(mockBaseUrl).replace(/\/+$/, "");
+      this.healthy = true;
       this.activeModelId = modelId || "mock-brain2";
       this.activeModelPath = modelPath || "";
       this.pausedForRender = false;
       this.lastError = "";
       return { ok: true, endpoint: this.baseUrl, activeModelId: this.activeModelId };
+    }
+
+    if (this.startingPromise) {
+      return this.startingPromise;
     }
 
     const models = discoverBrainModels({ coeditRoot: this.coeditRoot, bundleRoot: this.bundleRoot, env: this.env });
@@ -226,16 +234,14 @@ export class LocalLlmManager {
       return { ok: false, error: "no_brain2_model_installed" };
     }
 
-    if (this.proc && !this.proc.killed && this.baseUrl && this.activeModelPath === chosen.path) {
+    if (this.proc && !this.proc.killed && this.healthy && this.baseUrl && this.activeModelPath === chosen.path) {
       this.pausedForRender = false;
       return { ok: true, endpoint: this.baseUrl, activeModelId: chosen.id };
-    }
-    if (this.startingPromise) {
-      return this.startingPromise;
     }
 
     this.startingPromise = (async () => {
       this.stop();
+      this.healthy = false;
       const llamaBin = this.findLlamaServer();
       if (!llamaBin) {
         this.lastError = "llama_server_not_found";
@@ -267,6 +273,14 @@ export class LocalLlmManager {
         windowsHide: true,
       });
       let errBuf = "";
+      child.on("error", (err) => {
+        errBuf = `${errBuf}${err?.message || "llama_server_spawn_error"}`.slice(-1000);
+        if (this.proc === child) {
+          this.proc = null;
+          this.baseUrl = "";
+          this.healthy = false;
+        }
+      });
       child.stderr?.on("data", (d) => {
         errBuf = `${errBuf}${d.toString("utf8")}`.slice(-1000);
       });
@@ -274,11 +288,13 @@ export class LocalLlmManager {
         if (this.proc === child) {
           this.proc = null;
           this.baseUrl = "";
+          this.healthy = false;
         }
       });
 
       this.proc = child;
       this.baseUrl = baseUrl;
+      this.healthy = false;
       this.apiKey = secret;
       this.activeModelPath = chosen.path;
       this.activeModelId = chosen.id;
@@ -293,6 +309,7 @@ export class LocalLlmManager {
         try {
           const r = await this.fetchFn(`${baseUrl}/health`);
           if (r.ok) {
+            this.healthy = true;
             this.lastError = "";
             return { ok: true, endpoint: baseUrl, activeModelId: chosen.id };
           }
@@ -327,6 +344,7 @@ export class LocalLlmManager {
       this.proc = null;
     }
     this.baseUrl = "";
+    this.healthy = false;
     this.apiKey = "";
   }
 
@@ -335,20 +353,27 @@ export class LocalLlmManager {
     this.pausedForRender = false;
   }
 
-  async chatCompletionJson({
+  async _runChatCompletion({
     messages = [],
+    expectJson = true,
     jsonSchema = null,
     maxTokens = 260,
+    temperature = 0,
     timeoutMs = 6000,
     modelId = "",
     useOllama = false,
   } = {}) {
     const t0 = performance.now();
     // 1. Prefer managed or mock llama-server if models or mock endpoint exist
-    if (this.baseUrl || modelId || discoverBrainModels({ coeditRoot: this.coeditRoot, bundleRoot: this.bundleRoot, env: this.env }).length > 0) {
-      const started = this.baseUrl
-        ? { ok: true, endpoint: this.baseUrl }
-        : await this.ensureStarted({ modelId });
+    const hasConfiguredOrRunning = Boolean((this.healthy && this.baseUrl) || this.startingPromise);
+    const hasLocalModels =
+      !this.suppressAutoStart &&
+      Boolean(modelId || discoverBrainModels({ coeditRoot: this.coeditRoot, bundleRoot: this.bundleRoot, env: this.env }).length > 0);
+    if (hasConfiguredOrRunning || hasLocalModels) {
+      const started =
+        this.healthy && this.baseUrl && (!this.proc || !this.proc.killed)
+          ? { ok: true, endpoint: this.baseUrl }
+          : await this.ensureStarted({ modelId });
       if (started.ok && this.baseUrl) {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -356,11 +381,11 @@ export class LocalLlmManager {
           const body = {
             model: this.activeModelId || "brain2",
             messages,
-            temperature: 0,
+            temperature,
             max_tokens: maxTokens,
             chat_template_kwargs: { enable_thinking: false },
           };
-          if (jsonSchema) {
+          if (expectJson && jsonSchema) {
             body.response_format = {
               type: "json_schema",
               json_schema: { name: "brain2_response", strict: true, schema: jsonSchema },
@@ -379,11 +404,23 @@ export class LocalLlmManager {
           }
           const data = await resp.json();
           const rawText = String(data?.choices?.[0]?.message?.content || "");
-          const parsed = parseStrictJsonObject(rawText);
-          if (!parsed) throw new Error("local_llm_invalid_json");
+          if (expectJson) {
+            const parsed = parseStrictJsonObject(rawText);
+            if (!parsed) throw new Error("local_llm_invalid_json");
+            return {
+              ok: true,
+              data: parsed,
+              rawText,
+              source: "local_llm",
+              modelId: this.activeModelId || "brain2",
+              latencyMs: +(performance.now() - t0).toFixed(1),
+            };
+          }
+          const text = stripThinkingTags(rawText);
+          if (!text) throw new Error("local_llm_empty_reply");
           return {
             ok: true,
-            data: parsed,
+            text,
             rawText,
             source: "local_llm",
             modelId: this.activeModelId || "brain2",
@@ -403,26 +440,39 @@ export class LocalLlmManager {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
+          const reqBody = {
+            model: selected,
+            messages,
+            temperature,
+            max_tokens: maxTokens,
+          };
+          if (expectJson) reqBody.response_format = { type: "json_object" };
           const resp = await this.fetchFn(`${this.ollamaUrl}/v1/chat/completions`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              model: selected,
-              messages,
-              temperature: 0,
-              max_tokens: maxTokens,
-              response_format: { type: "json_object" },
-            }),
+            body: JSON.stringify(reqBody),
             signal: ctrl.signal,
           });
           if (!resp.ok) throw new Error(`ollama_http_${resp.status}`);
           const data = await resp.json();
           const rawText = String(data?.choices?.[0]?.message?.content || "");
-          const parsed = parseStrictJsonObject(rawText);
-          if (!parsed) throw new Error("ollama_invalid_json");
+          if (expectJson) {
+            const parsed = parseStrictJsonObject(rawText);
+            if (!parsed) throw new Error("ollama_invalid_json");
+            return {
+              ok: true,
+              data: parsed,
+              rawText,
+              source: "ollama",
+              modelId: selected,
+              latencyMs: +(performance.now() - t0).toFixed(1),
+            };
+          }
+          const text = stripThinkingTags(rawText);
+          if (!text) throw new Error("ollama_empty_reply");
           return {
             ok: true,
-            data: parsed,
+            text,
             rawText,
             source: "ollama",
             modelId: selected,
@@ -435,5 +485,20 @@ export class LocalLlmManager {
     }
 
     return { ok: false, error: this.lastError || "local_llm_unavailable" };
+  }
+
+  async chatCompletionJson(opts = {}) {
+    return this._runChatCompletion({ ...opts, expectJson: true, temperature: 0 });
+  }
+
+  async chatCompletionText(opts = {}) {
+    return this._runChatCompletion({
+      maxTokens: 160,
+      temperature: 0.25,
+      timeoutMs: 8000,
+      ...opts,
+      expectJson: false,
+      jsonSchema: null,
+    });
   }
 }

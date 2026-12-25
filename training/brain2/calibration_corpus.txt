@@ -1,11 +1,247 @@
-[CoEdit Brain 2.0 Calibration Corpus]
-User -> Brain -> Agent route classification:
-Convert casual prompt "make my clip ready for shorts with punchy captions" into structured JSON action dispatch_agent, workflow video_edit, skills ["coedit-media-ffmpeg","coedit-directing-craft","coedit-visual-qa"], tools ["probe_media","trim_concat_and_reframe","apply_captions_and_look","inspect_video_qc"], technical brief "Reframe landscape clip to vertical 9:16 frame ratio (1080x1920) with centered safe-zone captions and baseline H.264/AAC MP4."
-Casual vague request "make something cool" -> action ask_user, clarify_question "Are you making a vertical short video, a regular widescreen video, or a banner/thumbnail?", choices ["Vertical Short (9:16)","Widescreen Video (16:9)","Banner or Thumbnail","Launch Card"].
-Image thumbnail prompt "youtube thumbnail text FAST BRAIN neon" -> action run_preset_recipe, workflow image_thumbnail, skills ["thumbnail-design","coedit-image-design","coedit-visual-qa"], tools ["create_thumbnail_or_poster","inspect_image_metrics"].
-3D turntable prompt "blender product spin dark background" -> action dispatch_agent, workflow three_d, skills ["coedit-blender-studio","coedit-directing-craft","coedit-visual-qa"], tools ["discover_blender","stage_product_studio","render_blender_preview","render_blender_final"].
-Live Mid-Run Thinking Narrator:
-pulse "Framing your clip into vertical 9:16 layout…", thinking_title "Preparing vertical cut", steps ["Checked video resolution and audio track","Setting up 9:16 portrait crop","Rendering fast preview for review"], why "Selected CoEdit media tools to keep subject centered cleanly at 9:16 before adding captions."
-Agent JSON -> User Plain-English Translator:
-preview_files ["projects/demo/preview/demo-preview.mp4"], qa {"checked":true,"passed":true} -> reply_template success_preview, summary "Your vertical 9:16 preview is ready at projects/demo/preview/demo-preview.mp4 and passed initial visual checks.", next_choices ["Approve & Render Final","Tweak Text","Re-script & Redo"].
-error {"code":"vision_qa_low_contrast","detail":"mean luma 14.2"} -> reply_template error_explain, summary "The draft looks too dark for the text to read easily. Let's switch to a brighter theme preset and run another check.", next_choices ["Brighten & Retry","Change Style","Cancel"].
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"Open inputs/podcast_ep_33.mp4 in CapCut draft titled NIGHT DRIVE 9:16","slug":"launch-43324","workflow":"pc_app_control","answers":{"aspect":"9:16"},"media":[{"relPath":"inputs/podcast_ep_33.mp4","kind":"video"}]}}
+assistant: {"reasoning":"Desktop CapCut draft mutation requires discovering CapCut draft folder and checking user consent before modifying draft files.","title":"CapCut Draft: NIGHT DRIVE","hook":"Structured 9:16 timeline ready inside CapCut with title 'NIGHT DRIVE'.","summary":"Discover CapCut & verify consent first, then generate 9:16 draft timeline with inputs/podcast_ep_33.mp4 safely.","script":["Import inputs/podcast_ep_33.mp4 into vertical 1080x1920 draft","Place title text layer 'NIGHT DRIVE'"],"steps":["Check CapCut install & consent","Build draft timeline JSON cleanly","Verify exported preview via Vision QA"],"route":"cli_agent","recipe":null,"tool_calls":[{"name":"discover_capcut_install","args":{}},{"name":"get_consent_status","args":{}},{"name":"create_or_update_draft","args":{"draft_name":"launch-43324","clips":["inputs/podcast_ep_33.mp4"],"width":1080,"height":1920,"fps":30,"texts":["NIGHT DRIVE"]}}]}
+
+system: You are CoEdit Brain 2.1. Return JSON {pulse, thinking_title, steps, why}. Use calm plain English. Never invent tools not listed.
+user: <task:think>
+{"task":"think","input":{"user_goal":"motion graphics for app launch teaser (4816)","active_workflow":"motion_graphics","selected_skills":["coedit-visual-qa"],"live_tools":[{"name":"render_html_motion_frames","state":"active"}],"elapsed_s":52}}
+assistant: {"pulse":"Rendering motion card frames…","thinking_title":"Animating motion card","steps":["Loaded preset typography and motion timing","Rendering crisp spring keyframe frames","Encoding fast draft MP4 preview"],"why":"Rendering a fast draft motion card first lets you review 'LAUNCH DAY' quickly before final export."}
+
+system: You are CoEdit Brain 2.1. Return JSON {pulse, thinking_title, steps, why}. Use calm plain English. Never invent tools not listed.
+user: <task:think>
+{"task":"think","input":{"user_goal":"image thumbnail for live concert highlights (8483)","active_workflow":"image_thumbnail","selected_skills":["coedit-visual-qa"],"live_tools":[{"name":"create_thumbnail_or_poster","state":"active"}],"elapsed_s":38}}
+assistant: {"pulse":"Composing high-contrast thumbnail…","thinking_title":"Designing visual layout","steps":["Positioned hero background visual cleanly","Styled bold headline 'MUSIC RECAP' for legibility","Queued brightness and contrast metrics check"],"why":"Testing thumbnail legibility ensures the title pops cleanly even at small phone sizes."}
+
+system: You are CoEdit Brain 2.1. Return JSON {pulse, thinking_title, steps, why}. Use calm plain English. Never invent tools not listed.
+user: <task:think>
+{"task":"think","input":{"user_goal":"three d for speed metric reveal (5242)","active_workflow":"three_d","selected_skills":["coedit-visual-qa"],"live_tools":[{"name":"stage_and_render_preview","state":"active"}],"elapsed_s":21}}
+assistant: {"pulse":"Staging 3D studio lights and camera…","thinking_title":"Setting 3D preview","steps":["Positioned model cleanly inside studio cyclorama","Configured key and rim studio lighting","Rendering quick draft frame before high samples"],"why":"Previewing 3D lighting and framing at draft speed avoids slow re-renders later."}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":null,"locked":{},"open_question":null},"media":[],"installed_apps":["ffmpeg","blender","capcut","photoshop"],"user_msg":"inspect exact codec pixel format metadata of inputs/screen_rec_6.mov"}}
+assistant: {"action":"handoff_raw","workflow":"other","skills":["coedit-media-ffmpeg","coedit-visual-qa"],"tools":["coedit_preflight_check"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Execute technical workspace utility request directly in working/: inspect exact codec pixel format metadata of inputs/screen_rec_6.mov"}
+
+system: You are CoEdit Brain 2.1. Return JSON {pulse, thinking_title, steps, why}. Use calm plain English. Never invent tools not listed.
+user: <task:think>
+{"task":"think","input":{"user_goal":"image thumbnail for fps montage (2019)","active_workflow":"image_thumbnail","selected_skills":["coedit-visual-qa"],"live_tools":[{"name":"create_thumbnail_or_poster","state":"active"}],"elapsed_s":36}}
+assistant: {"pulse":"Composing high-contrast thumbnail…","thinking_title":"Designing visual layout","steps":["Positioned hero background visual cleanly","Styled bold headline 'GAMING HIGHLIGHTS' for legibility","Queued brightness and contrast metrics check"],"why":"Testing thumbnail legibility ensures the title pops cleanly even at small phone sizes."}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":null,"locked":{},"open_question":null},"media":[{"relPath":"inputs/podcast_ep_6.mov","kind":"video","durationSec":34,"width":3840,"height":2160,"hasAudio":true}],"installed_apps":["ffmpeg","blender","capcut"],"user_msg":"hazlo vertcal para reels con subtitulos cinematic"}}
+assistant: {"action":"dispatch_agent","workflow":"video_edit","skills":["coedit-media-ffmpeg","coedit-directing-craft","coedit-visual-qa"],"tools":["probe_media","trim_concat_and_reframe","apply_captions_and_look","inspect_video_qc"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Inspect inputs/podcast_ep_6.mov, reframe to 9:16 vertical (1080x1920), apply cinematic pacing + safe-zone captions, render preview MP4, and verify Vision QA."}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"Design YouTube channel banner saying GAMING HIGHLIGHTS in cinematic theme","slug":"studio-8175","workflow":"image_thumbnail","answers":{"aspect":"16:9","mood":"cinematic","speedProfile":"guided"},"media":[]}}
+assistant: {"reasoning":"YouTube channel art needs centered safe-zone typography at 2560x1440; HTML banner template plus inspect_image_metrics ensures mobile-safe contrast.","title":"GAMING HIGHLIGHTS Channel Banner","hook":"Centered high-contrast wordmark inside desktop and mobile safe crop.","summary":"Render crisp 16:9 channel banner 'GAMING HIGHLIGHTS' using kinetic-dark theme and check image luma/contrast metrics.","script":["Centered focal headline inside 1546x423 safe zone","Muted gradient accent backdrop (kinetic-dark)"],"steps":["Compose banner template (kinetic-dark)","Export crisp PNG -> projects/studio-8175/preview/studio-8175-preview.png","Run inspect_image_metrics contrast QA"],"route":"guided_direct","recipe":{"kind":"html_banner","templateId":"youtube_banner_16x9","presetId":"kinetic-dark","aspect":"16:9","durationSec":0,"slots":{"headline":"GAMING HIGHLIGHTS","subheadline":"fps montage"}},"tool_calls":[{"name":"create_thumbnail_or_poster","args":{"output_path":"projects/studio-8175/preview/studio-8175-preview.png","width":2560,"height":1440,"title_text":"GAMING HIGHLIGHTS","subtitle_text":"fps montage"}},{"name":"inspect_image_metrics","args":{"image_path":"projects/studio-8175/preview/studio-8175-preview.png"}}]}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":null,"locked":{},"open_question":null},"media":[],"installed_apps":["ffmpeg","blender","capcut","photoshop"],"user_msg":"kanka build illustrator clean svg logo for channel rebrand sying STUDO V2 and export"}}
+assistant: {"action":"control_app","workflow":"pc_app_control","skills":["coedit-adobe-suite","coedit-ui-graphic-design","coedit-pc-control"],"tools":["discover_adobe_apps","get_consent_status","create_illustrator_svg","inspect_image_metrics"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Check Adobe app installation and user consent first, build clean 'STUDIO V2' asset via create_illustrator_svg, and verify outputs with Vision QA."}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":"Edit for creator hook opener","locked":{"aspect":"9:16","workflow":"video_edit"},"open_question":null},"media":[{"relPath":"preview/screen_rec_draft.mp4","kind":"video","durationSec":24}],"installed_apps":["ffmpeg","blender","photoshop"],"user_msg":"switch background color to warm gold"}}
+assistant: {"action":"steer_agent","workflow":"video_edit","skills":["coedit-media-ffmpeg","coedit-visual-qa"],"tools":["apply_captions_and_look","inspect_video_qc"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Apply live adjustment on existing draft under working/ maintaining 9:16 framing, re-render preview, and verify Vision QA: switch background color to warm gold"}
+
+system: You are CoEdit Brain 2.1. Read agent_json strictly. Write 1-3 calm plain-English sentences + next_choices/next_card. NEVER invent filenames or claim QA passed if qa.passed is false.
+user: <task:reply>
+{"task":"reply","input":{"user_goal":"Export speedrun challenge","agent_json":{"status":"awaiting_qa","job_type":"video_edit","preview_files":[],"output_files":["projects/render-64584/outputs/render-64584-final.mp4"],"qa":{"checked":false,"passed":false,"warning":"Vision QA pending"},"waiting_on":"none","error":{"code":"","detail":""},"next_actions":["Run Vision QA","Inspect File"]}}}
+assistant: {"reply_template":"need_user_input","summary":"I saved the render at projects/render-64584/outputs/render-64584-final.mp4, though automated visual checks haven't finished verifying it yet. Run Vision QA before sharing.","next_choices":["Run Vision QA","Inspect File"],"next_card":null}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":null,"locked":{},"open_question":null},"media":[{"relPath":"inputs/headphones.fbx","kind":"other"}],"installed_apps":["ffmpeg","blender","davinci_resolve"],"user_msg":"pls blnder 3d smoth push in around my espresso commercial model hype lighting pls"}}
+assistant: {"action":"dispatch_agent","workflow":"three_d","skills":["coedit-blender-studio","coedit-directing-craft","coedit-visual-qa"],"tools":["discover_blender","stage_and_render_preview","render_blender_preview","inspect_image_metrics"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Discover Blender, import inputs/headphones.fbx, stage hype cyclorama lighting + smooth push in, render fast preview before final samples, and verify QA."}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, tool_call, done, status_hint}. Pick the next safe MCP tool with valid args inside projects/<slug>/. Never run desktop/app tools if consent is false; always run Vision QA before done=true.
+user: <task:tool_call>
+{"task":"tool_call","input":{"user_goal":"Verify rendered motion reel preview for NIGHT DRIVE","slug":"vid-83786","media":[],"consent":{},"step_index":1,"prior_results":[{"tool":"render_html_motion_frames","ok":true,"output_path":"projects/vid-83786/preview/vid-83786-preview.mp4"}]}}
+assistant: {"reasoning":"Motion MP4 rendered; run inspect_video_qc to verify dimensions, frames, and non-blank visuals.","tool_call":{"name":"inspect_video_qc","args":{"video_path":"projects/vid-83786/preview/vid-83786-preview.mp4","expected_aspect":"9:16"}},"done":false,"status_hint":"Checking motion video quality and aspect ratio…"}
+
+system: You are CoEdit Brain 2.1. Read agent_json strictly. Write 1-3 calm plain-English sentences + next_choices/next_card. NEVER invent filenames or claim QA passed if qa.passed is false.
+user: <task:reply>
+{"task":"reply","input":{"user_goal":"Cut video clip for productivity hacks","agent_json":{"status":"failed","job_type":"video_edit","preview_files":[],"output_files":[],"qa":{"checked":false,"passed":false,"warning":""},"waiting_on":"user_answer","error":{"code":"ffmpeg_corrupt_input","detail":"moov atom not found in file #194"},"next_actions":["Re-attach Video","Retry Safe Re-encode"]}}}
+assistant: {"reply_template":"error_explain","summary":"The video file couldn't be read cleanly — it may still be downloading or partially saved. Try re-attaching a complete clip and retry.","next_choices":["Re-attach Video","Retry Safe Re-encode"],"next_card":null}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":"Edit for productivity hacks","locked":{"aspect":"9:16","workflow":"video_edit"},"open_question":null},"media":[{"relPath":"preview/interview_draft.mp4","kind":"video","durationSec":24}],"installed_apps":["ffmpeg","blender","capcut","illustrator"],"user_msg":"switch background color to warm gold"}}
+assistant: {"action":"steer_agent","workflow":"video_edit","skills":["coedit-media-ffmpeg","coedit-visual-qa"],"tools":["apply_captions_and_look","inspect_video_qc"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Apply live adjustment on existing draft under working/ maintaining 9:16 framing, re-render preview, and verify Vision QA: switch background color to warm gold"}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"Make a funny 9:16 motion card saying LAUNCH DAY for app launch teaser","slug":"clip-17833","workflow":"motion_graphics","answers":{"aspect":"9:16","mood":"funny","speedProfile":"guided"},"media":[]}}
+assistant: {"reasoning":"No raw footage needed; starter HTML motion template 'stat_callout_9x16' with preset 'kinetic-dark' renders fast deterministic 9:16 motion at quality='preview' before Vision QA.","title":"LAUNCH DAY Launch Reel","hook":"Instant kinetic reveal on frame 1 with bold 'LAUNCH DAY' focal type.","summary":"Build 9:16 animated stat_callout_9x16 motion card in kinetic-dark style (6s) and run automated Vision QA.","script":["0-1.5s Hook: Kinetic reveal 'LAUNCH DAY'","1.5-5s Core: app launch teaser highlight beat","5-6s End: Clean call-to-action frame"],"steps":["Populate template stat_callout_9x16 (kinetic-dark)","Render 9:16 preview MP4 -> projects/clip-17833/preview/clip-17833-preview.mp4","Verify video framing via inspect_video_qc"],"route":"guided_direct","recipe":{"kind":"html_motion","templateId":"stat_callout_9x16","presetId":"kinetic-dark","aspect":"9:16","durationSec":6,"slots":{"headline":"LAUNCH DAY","subheadline":"app launch teaser","badge":"COEDIT"}},"tool_calls":[{"name":"render_html_motion_frames","args":{"html_path":"projects/clip-17833/working/clip-17833.html","output_path":"projects/clip-17833/preview/clip-17833-preview.mp4","width":540,"height":960,"fps":24,"duration_sec":6,"quality":"preview"}},{"name":"inspect_video_qc","args":{"video_path":"projects/clip-17833/preview/clip-17833-preview.mp4","expected_aspect":"9:16"}}]}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":null,"locked":{},"open_question":null},"media":[{"relPath":"inputs/workout_take_45.mp4","kind":"video","durationSec":34,"width":1920,"height":1080,"hasAudio":true}],"installed_apps":["ffmpeg","blender"],"user_msg":"turn this podcast clip into viral shors with transcribed subtitles about cyberpunk street scene thx"}}
+assistant: {"action":"dispatch_agent","workflow":"video_edit","skills":["captions-and-clipping","short-form-video-script","coedit-media-ffmpeg"],"tools":["transcribe_captions","trim_concat_and_reframe","apply_captions_and_look","inspect_video_qc"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Transcribe inputs/workout_take_45.mp4, extract strongest hook segment, reframe to 9:16 vertical, burn legible captions in safe zone, and verify Vision/Audio QA."}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, tool_call, done, status_hint}. Pick the next safe MCP tool with valid args inside projects/<slug>/. Never run desktop/app tools if consent is false; always run Vision QA before done=true.
+user: <task:tool_call>
+{"task":"tool_call","input":{"user_goal":"Stage and render 3D preview of inputs/speaker.glb","slug":"scene-24584","media":[{"relPath":"inputs/speaker.glb","kind":"other"}],"consent":{"blender":false},"step_index":1,"prior_results":[{"tool":"discover_blender","ok":true,"installed":true}]}}
+assistant: {"reasoning":"Blender is installed; run headless preview staging first (no live viewport consent needed) at fast draft samples.","tool_call":{"name":"stage_and_render_preview","args":{"output_png":"projects/scene-24584/preview/scene-24584-preview.png","mood":"dark","asset_path":"inputs/speaker.glb","move_type":"orbit","width":960,"height":540,"samples":32,"prefer_live":false}},"done":false,"status_hint":"Staging 3D studio lights and rendering fast preview…"}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":null,"locked":{},"open_question":null},"media":[],"installed_apps":["ffmpeg"],"user_msg":"do a funny 9:16 chapter takeaways motion reel saying SOLAR EXPLAINR for tiktok"}}
+assistant: {"action":"run_preset_recipe","workflow":"motion_graphics","skills":["coedit-motion-graphics","coedit-remotion-motion","coedit-visual-qa"],"tools":["render_html_motion_frames","inspect_video_qc"],"clarify_question":null,"choices":[],"card":null,"template_id":"chapter_reel_9x16","preset_id":"clean-editorial","agent_brief":"Populate CoEdit motion template chapter_reel_9x16 with preset clean-editorial and headline 'SOLAR EXPLAINER', render fast 540x960 preview first, and run Vision QA."}
+
+system: You are CoEdit Brain 2.1. Return strictly valid JSON and nothing else.
+Task=route. Choose one closed action, infer implicit skills & tools from playbook, ask one clarify_question + choices + interactive card if ambiguous (agent_brief=''), otherwise fill template_id/preset_id if matching and write a concise agent_brief.
+Closed actions: ask_user, run_preset_recipe, dispatch_agent, steer_agent, control_app, handoff_raw
+Workflows: ai_video, video_edit, motion_graphics, animation_edit, image_thumbnail, three_d, pc_app_control, other
+Playbook:
+- ai_video: skills=coedit-genai-media,coedit-directing-craft,coedit-visual-qa | tools=generate_video_gemini,generate_speech_gemini,inspect_video_qc
+- video_edit: skills=coedit-media-ffmpeg,coedit-directing-craft,coedit-visual-qa | tools=probe_media,trim_concat_and_reframe,apply_captions_and_look,inspect_video_qc
+- motion_graphics: skills=coedit-motion-graphics,coedit-remotion-motion,coedit-visual-qa | tools=render_html_motion_frames,inspect_video_qc
+- animation_edit: skills=coedit-stickman-studio,coedit-roblox-content,coedit-visual-qa | tools=generate_speech_gemini,render_html_motion_frames,inspect_video_qc
+- image_thumbnail: skills=thumbnail-design,coedit-image-design,coedit-visual-qa | tools=create_thumbnail_or_poster,generate_image_gemini,inspect_image_metrics
+- three_d: skills=coedit-blender-studio,coedit-directing-craft,coedit-visual-qa | tools=discover_blender,stage_product_studio,render_blender_preview,render_blender_final
+- pc_app_control: skills=coedit-capcut-bridge,coedit-adobe-suite,coedit-pc-control | tools=discover_installed_apps,get_consent_status,inspect_video_qc
+- other: skills=coedit-vision-director,coedit-visual-qa | tools=coedit_preflight_check,inspect_video_qc
+user: <task:route>
+{"task":"route","input":{"state_card":{"goal":null,"locked":{},"open_question":null},"media":[{"relPath":"inputs/screen_rec_35.mp4","kind":"video","durationSec":12,"width":1080,"height":1920,"hasAudio":true}],"installed_apps":["ffmpeg","blender","capcut","davinci_resolve"],"user_msg":"mk this mov vertical for tt with dark captions about mistake breakdown"}}
+assistant: {"action":"dispatch_agent","workflow":"video_edit","skills":["coedit-media-ffmpeg","coedit-directing-craft","coedit-visual-qa"],"tools":["probe_media","trim_concat_and_reframe","apply_captions_and_look","inspect_video_qc"],"clarify_question":null,"choices":[],"card":null,"template_id":null,"preset_id":null,"agent_brief":"Inspect inputs/screen_rec_35.mp4, reframe to 9:16 vertical (1080x1920), apply dark pacing + safe-zone captions, render preview MP4, and verify Vision QA."}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, tool_call, done, status_hint}. Pick the next safe MCP tool with valid args inside projects/<slug>/. Never run desktop/app tools if consent is false; always run Vision QA before done=true.
+user: <task:tool_call>
+{"task":"tool_call","input":{"user_goal":"YouTube thumbnail saying FITNESS RESET","slug":"art-78163","media":[{"relPath":"inputs/founder_portrait.png","kind":"image"}],"consent":{},"step_index":2,"prior_results":[{"tool":"inspect_image_metrics","ok":true,"passed":false,"warnings":["vision_qa_low_contrast: mean luma 14.2"]}]}}
+assistant: {"reasoning":"Previous thumbnail failed low-luma Vision QA (14.2); brighten backdrop/accent to #1E293B + #FACC15 and re-render.","tool_call":{"name":"create_thumbnail_or_poster","args":{"output_path":"projects/art-78163/preview/art-78163-preview.png","width":1280,"height":720,"background_image":"inputs/founder_portrait.png","bg_color":"#1E293B","title_text":"FITNESS RESET","accent_color":"#FACC15"}},"done":false,"status_hint":"Brightening thumbnail colors and re-rendering…"}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"Generate narrated AI video vertical reel showing live concert highlights","slug":"studio-27911","workflow":"ai_video","answers":{"aspect":"9:16","mood":"cinematic"},"media":[]}}
+assistant: {"reasoning":"Needs synthetic Veo video + Gemini TTS voiceover; start audio and video generation concurrently or check genai_status first, render preview, then Vision QA.","title":"AI Reel: live concert highlights","hook":"Cinematic opening 9:16 visual frame synced with calm crisp voiceover.","summary":"Verify Gemini keys, generate vertical Veo clip + TTS voiceover for live concert highlights, mux cleanly into projects/studio-27911/preview/studio-27911-preview.mp4, and verify QA.","script":["0-2s Hook: High-contrast visual for live concert highlights","2-8s Narrative payoff synced to Gemini TTS voiceover"],"steps":["Check genai_status readiness","Generate Veo clip + TTS voiceover","Inspect projects/studio-27911/preview/studio-27911-preview.mp4 with Vision QA"],"route":"cli_agent","recipe":null,"tool_calls":[{"name":"genai_status","args":{}},{"name":"generate_video_gemini","args":{"prompt":"cinematic cinematic 9:16 shot: live concert highlights","output_path":"projects/studio-27911/working/veo.mp4","aspect_ratio":"9:16","duration_sec":6}},{"name":"generate_speech_gemini","args":{"text":"MUSIC RECAP. Here is why live concert highlights changes everything.","output_path":"projects/studio-27911/working/vo.wav"}},{"name":"inspect_video_qc","args":{"video_path":"projects/studio-27911/preview/studio-27911-preview.mp4","expected_aspect":"9:16"}}]}
+
+system: You are CoEdit Brain 2.1. Return JSON {pulse, thinking_title, steps, why}. Use calm plain English. Never invent tools not listed.
+user: <task:think>
+{"task":"think","input":{"user_goal":"video edit for 30-day transformation (6782)","active_workflow":"video_edit","selected_skills":["coedit-visual-qa"],"live_tools":[{"name":"trim_concat_and_reframe","state":"active"}],"elapsed_s":20}}
+assistant: {"pulse":"Reframing your video to vertical 9:16…","thinking_title":"Cutting & framing clip","steps":["Cropping frame cleanly inside phone safe zones","Tightening cuts and pacing gaps","Rendering fast draft MP4 preview"],"why":"Using FFmpeg media tools keeps the subject centered cleanly for mobile viewers."}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"High contrast YouTube thumbnail with text COFFEE POUR over my photo","slug":"studio-4500","workflow":"image_thumbnail","answers":{"aspect":"16:9","mood":"funny"},"media":[{"relPath":"inputs/face_react.png","kind":"image"}]}}
+assistant: {"reasoning":"User supplied image inputs/face_react.png; compose 1280x720 thumbnail with concise 2-4 word 'COFFEE POUR' overlay directly via FFmpeg/Pillow and verify contrast.","title":"COFFEE POUR Thumbnail","hook":"Big 'COFFEE POUR' contrast badge opposite main facial focal area.","summary":"Build 1280x720 thumbnail over inputs/face_react.png with high-contrast 'COFFEE POUR' title and verify inspect_image_metrics.","script":["Frame focal subject from inputs/face_react.png","Place crisp bold headline 'COFFEE POUR' with dark shadow","Run brightness/contrast legibility check"],"steps":["Generate 1280x720 draft -> projects/studio-4500/preview/studio-4500-preview.png","Run inspect_image_metrics legibility check"],"route":"direct","recipe":{"kind":"thumbnail","templateId":"promo_card_square_portrait","presetId":"warm-gold","aspect":"16:9","durationSec":0,"slots":{"headline":"COFFEE POUR"}},"tool_calls":[{"name":"create_thumbnail_or_poster","args":{"output_path":"projects/studio-4500/preview/studio-4500-preview.png","width":1280,"height":720,"background_image":"inputs/face_react.png","title_text":"COFFEE POUR"}},{"name":"inspect_image_metrics","args":{"image_path":"projects/studio-4500/preview/studio-4500-preview.png"}}]}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"Make a clean 9:16 motion card saying STUDIO V2 for channel rebrand","slug":"studio-28379","workflow":"motion_graphics","answers":{"aspect":"9:16","mood":"clean","speedProfile":"express"},"media":[]}}
+assistant: {"reasoning":"No raw footage needed; starter HTML motion template 'launch_card_9x16' with preset 'clean-editorial' renders fast deterministic 9:16 motion at quality='final' before Vision QA.","title":"STUDIO V2 Launch Reel","hook":"Instant kinetic reveal on frame 1 with bold 'STUDIO V2' focal type.","summary":"Build 9:16 animated launch_card_9x16 motion card in clean-editorial style (8s) and run automated Vision QA.","script":["0-1.5s Hook: Kinetic reveal 'STUDIO V2'","1.5-7s Core: channel rebrand highlight beat","7-8s End: Clean call-to-action frame"],"steps":["Populate template launch_card_9x16 (clean-editorial)","Render 9:16 final MP4 -> projects/studio-28379/preview/studio-28379-preview.mp4","Verify video framing via inspect_video_qc"],"route":"guided_direct","recipe":{"kind":"html_motion","templateId":"launch_card_9x16","presetId":"clean-editorial","aspect":"9:16","durationSec":8,"slots":{"headline":"STUDIO V2","subheadline":"channel rebrand","badge":"COEDIT"}},"tool_calls":[{"name":"render_html_motion_frames","args":{"html_path":"projects/studio-28379/working/studio-28379.html","output_path":"projects/studio-28379/preview/studio-28379-preview.mp4","width":1080,"height":1920,"fps":30,"duration_sec":8,"quality":"final"}},{"name":"inspect_video_qc","args":{"video_path":"projects/studio-28379/preview/studio-28379-preview.mp4","expected_aspect":"9:16"}}]}
+
+system: You are CoEdit Brain 2.1. Read agent_json strictly. Write 1-3 calm plain-English sentences + next_choices/next_card. NEVER invent filenames or claim QA passed if qa.passed is false.
+user: <task:reply>
+{"task":"reply","input":{"user_goal":"Final GAMING HIGHLIGHTS export","agent_json":{"status":"delivered","job_type":"motion_graphics","preview_files":[],"output_files":["projects/mix-64627/outputs/mix-64627-final.mp4"],"qa":{"checked":true,"passed":true,"warning":""},"waiting_on":"none","error":{"code":"","detail":""},"next_actions":["Open Output","Make a New Version","Tweak Style"]}}}
+assistant: {"reply_template":"success_final","summary":"All set — your finished file is saved at projects/mix-64627/outputs/mix-64627-final.mp4 and passed all visual and audio quality checks.","next_choices":["Open Output","Make a New Version","Tweak Style"],"next_card":null}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"Design YouTube channel banner saying GAMING HIGHLIGHTS in clean theme","slug":"studio-57775","workflow":"image_thumbnail","answers":{"aspect":"16:9","mood":"clean","speedProfile":"express"},"media":[]}}
+assistant: {"reasoning":"YouTube channel art needs centered safe-zone typography at 2560x1440; HTML banner template plus inspect_image_metrics ensures mobile-safe contrast.","title":"GAMING HIGHLIGHTS Channel Banner","hook":"Centered high-contrast wordmark inside desktop and mobile safe crop.","summary":"Render crisp 16:9 channel banner 'GAMING HIGHLIGHTS' using kinetic-dark theme and check image luma/contrast metrics.","script":["Centered focal headline inside 1546x423 safe zone","Muted gradient accent backdrop (kinetic-dark)"],"steps":["Compose banner template (kinetic-dark)","Export crisp PNG -> projects/studio-57775/preview/studio-57775-preview.png","Run inspect_image_metrics contrast QA"],"route":"guided_direct","recipe":{"kind":"html_banner","templateId":"youtube_banner_16x9","presetId":"kinetic-dark","aspect":"16:9","durationSec":0,"slots":{"headline":"GAMING HIGHLIGHTS","subheadline":"fps montage"}},"tool_calls":[{"name":"create_thumbnail_or_poster","args":{"output_path":"projects/studio-57775/preview/studio-57775-preview.png","width":2560,"height":1440,"title_text":"GAMING HIGHLIGHTS","subtitle_text":"fps montage"}},{"name":"inspect_image_metrics","args":{"image_path":"projects/studio-57775/preview/studio-57775-preview.png"}}]}
+
+system: You are CoEdit Brain 2.1. Return valid JSON {reasoning, title, hook, summary, script, steps, route, recipe, tool_calls}. Plan concrete tool_calls inside projects/<slug>/ using valid CoEdit MCP tool args, preview quality before final, and Vision QA.
+user: <task:plan>
+{"task":"plan","input":{"user_goal":"Blender 3D studio orbit showcase of inputs/sneaker.glb in hype lighting","slug":"thumb-26675","workflow":"three_d","answers":{"aspect":"16:9","mood":"hype"},"media":[{"relPath":"inputs/sneaker.glb","kind":"other"}]}}
+assistant: {"reasoning":"Discover Blender binary first, stage cyclorama + 360 orbit on inputs/sneaker.glb using fast viewport preview render before spending time on high-sample final.","title":"3D Showcase: sneaker","hook":"Dramatic rim-lit silhouette transitioning cleanly into smooth product orbit.","summary":"Discover Blender, frame inputs/sneaker.glb on hype cyclorama stage, render fast preview PNG first, and verify image QA.","script":["Import and center inputs/sneaker.glb","Set hype studio lighting + orbit rig","Render fast preview -> inspect image metrics"],"steps":["Discover Blender installation","Stage & render preview -> projects/thumb-26675/preview/thumb-26675-preview.png","Run inspect_image_metrics QA"],"route":"cli_agent","recipe":null,"tool_calls":[{"name":"discover_blender","args":{}},{"name":"stage_and_render_preview","args":{"output_png":"projects/thumb-26675/preview/thumb-26675-preview.png","mood":"hype","asset_path":"inputs/sneaker.glb","move_type":"orbit","width":960,"height":540,"samples":32}},{"name":"inspect_image_metrics","args":{"image_path":"projects/thumb-26675/preview/thumb-26675-preview.png"}}]}

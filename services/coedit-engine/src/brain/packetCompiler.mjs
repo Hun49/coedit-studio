@@ -1,8 +1,25 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { resolveInside } from "../envPath.mjs";
+import { formatPreprocessedAssetsSummary, readMediaManifest } from "./mediaPreprocess.mjs";
 
 const MAX_SNIPPET_CHARS = 700;
 const MAX_SKILLS = 3;
+
+function readLivingPrefsSafe(coeditRoot, slug) {
+  if (!coeditRoot || !slug) return {};
+  const projDir = resolveInside(path.join(coeditRoot, "projects"), slug);
+  if (!projDir) return {};
+  const p = resolveInside(projDir, "brain_state.json");
+  if (!p || !existsSync(p)) return {};
+  try {
+    if (lstatSync(p).isSymbolicLink()) return {};
+    const doc = JSON.parse(readFileSync(p, "utf8"));
+    return doc?.locked_preferences && typeof doc.locked_preferences === "object" ? doc.locked_preferences : {};
+  } catch {
+    return {};
+  }
+}
 
 function extractSkillSnippet(skillId, roots = []) {
   for (const root of roots) {
@@ -45,8 +62,15 @@ export function compileExecutionPacket({
   revision = 1,
   previousPacket = null,
   deltaNote = "",
+  mediaManifest = null,
+  brainState = null,
 } = {}) {
   const roots = [coeditRoot, bundleRoot].filter(Boolean);
+  const manifest = mediaManifest || (coeditRoot && slug ? readMediaManifest(coeditRoot, slug) : null);
+  const livingPrefs =
+    brainState?.locked_preferences && typeof brainState.locked_preferences === "object"
+      ? brainState.locked_preferences
+      : readLivingPrefsSafe(coeditRoot, slug);
   const skillsList = Array.isArray(intake?.skills) ? intake.skills.slice(0, MAX_SKILLS) : ["coedit-visual-qa"];
   const curatedSkills = skillsList.map((id) => ({
     id,
@@ -80,6 +104,44 @@ export function compileExecutionPacket({
         { id: "qa", title: "Run CoEdit Vision QA", status: "pending" },
       ];
 
+  const resolvedPlatform = intake?.answers?.platform || livingPrefs.platform || "tiktok";
+  const resolvedAspect = intake?.answers?.aspect || livingPrefs.aspect || "9:16";
+  const resolvedMood = intake?.answers?.mood || livingPrefs.mood || "clean";
+  const resolvedAudioMode = intake?.answers?.audioMode || livingPrefs.audioMode || "keep";
+  const resolvedCaptionsKeep =
+    typeof intake?.answers?.captionsKeep === "boolean"
+      ? intake.answers.captionsKeep
+      : typeof livingPrefs.captionsKeep === "boolean"
+      ? livingPrefs.captionsKeep
+      : null;
+  const resolvedPresetId = intake?.recipe?.presetId || plan?.recipe?.presetId || livingPrefs.presetId || "";
+  const resolvedTemplateId = intake?.recipe?.templateId || plan?.recipe?.templateId || livingPrefs.templateId || "";
+  const resolvedLengthSec = Number(intake?.answers?.lengthSec ?? livingPrefs.lengthSec ?? 20);
+
+  const preprocessedMedia = Array.isArray(manifest?.items)
+    ? manifest.items.map((it) => ({
+        relPath: it.relPath,
+        kind: it.kind || "other",
+        durationSec: Number(it.durationSec || 0),
+        width: Number(it.width || 0),
+        height: Number(it.height || 0),
+        hasAudio: Boolean(it.hasAudio),
+        audioPath: it.audioPath || "",
+        bpm: it.bpm ?? null,
+        peakDropSec: it.peakDropSec ?? null,
+        beats: Array.isArray(it.beats) ? it.beats.slice(0, 24) : [],
+        waveformPng: it.waveformPng || "",
+        captionsStatus: it.captionsStatus || "skipped",
+        srtPath: it.srtPath || "",
+        assPath: it.assPath || "",
+        language: it.language || "",
+        transcriptExcerpt: it.transcriptExcerpt || "",
+        cutsPng: it.cutsPng || "",
+        cutTimestamps: Array.isArray(it.cutTimestamps) ? it.cutTimestamps : [],
+        proxyPath: it.proxyPath || "",
+      }))
+    : [];
+
   const packet = {
     version: 1,
     slug,
@@ -91,11 +153,14 @@ export function compileExecutionPacket({
       title: plan?.title || intake?.prompt?.slice(0, 60) || slug,
       hook: plan?.hook || "",
       summary: plan?.summary || intake?.prompt || "",
-      platform: intake?.answers?.platform || "tiktok",
-      aspect: intake?.answers?.aspect || "9:16",
-      mood: intake?.answers?.mood || "clean",
-      lengthSec: Number(intake?.answers?.lengthSec ?? 20),
-      audioMode: intake?.answers?.audioMode || "keep",
+      platform: resolvedPlatform,
+      aspect: resolvedAspect,
+      mood: resolvedMood,
+      presetId: resolvedPresetId,
+      templateId: resolvedTemplateId,
+      lengthSec: resolvedLengthSec,
+      audioMode: resolvedAudioMode,
+      ...(resolvedCaptionsKeep !== null ? { captionsKeep: resolvedCaptionsKeep } : {}),
       speedProfile: intake?.answers?.speedProfile || "guided",
       notes: intake?.notes || "",
     },
@@ -108,6 +173,7 @@ export function compileExecutionPacket({
       height: m.height || 0,
       hasAudio: Boolean(m.hasAudio),
     })),
+    preprocessedMedia,
     skills: curatedSkills,
     tools: Array.isArray(intake?.tools) ? intake.tools : [],
     recipe: plan?.recipe || intake?.recipe || null,
@@ -147,6 +213,15 @@ export function buildCompactExecutionPrompt(packet, { slug = "" } = {}) {
     .filter((s) => s.rules)
     .map((s) => `[${s.id}]\n${s.rules}`)
     .join("\n\n");
+  const preprocessedBlock = Array.isArray(packet.preprocessedMedia) && packet.preprocessedMedia.length
+    ? formatPreprocessedAssetsSummary({ items: packet.preprocessedMedia }, { includePromptHints: true })
+    : "";
+  const captionChoiceText =
+    packet.brief?.captionsKeep === true
+      ? "captions=KEEP (use pre-transcribed .srt/.ass)"
+      : packet.brief?.captionsKeep === false
+      ? "captions=REMOVE (clean frame, no subtitles)"
+      : "";
   const lines = [
     `[CoEdit Execution Packet v${packet.version} · rev v${packet.revision}]`,
     `Project: projects/${slug || packet.slug}/`,
@@ -162,12 +237,15 @@ export function buildCompactExecutionPrompt(packet, { slug = "" } = {}) {
       ? `MID-WAY PREVIEW GATE FIRST: Render ONLY a fast draft preview (540p/720p, fast preset) to ${packet.targets?.previewPath || ""}, run Vision QA on that preview, summarize in 2–4 plain sentences, and STOP so the user can approve before rendering ${packet.targets?.outputPath || ""}. Keep intermediates inside working/ (never inputs/).`
       : `REVISION MODE: Apply the revision under working/, verify cleanly, and save to ${packet.targets?.previewPath || ""} / ${packet.targets?.outputPath || ""} (never write scratch assets into inputs/).`,
     "",
-    `Target: ${packet.brief?.platform} (${packet.brief?.aspect}), mood=${packet.brief?.mood}, length=${packet.brief?.lengthSec}s, audio=${packet.brief?.audioMode}, speed=${packet.brief?.speedProfile}`,
+    `Target: ${packet.brief?.platform} (${packet.brief?.aspect}), mood=${packet.brief?.mood}${packet.brief?.presetId ? `, preset=${packet.brief.presetId}` : ""}${packet.brief?.templateId ? `, template=${packet.brief.templateId}` : ""}, length=${packet.brief?.lengthSec}s, audio=${packet.brief?.audioMode}${captionChoiceText ? `, ${captionChoiceText}` : ""}, speed=${packet.brief?.speedProfile}`,
     packet.brief?.hook ? `Hook: ${packet.brief.hook}` : "",
     packet.brief?.summary ? `Plan: ${packet.brief.summary}` : "",
     packet.inputs?.length
       ? `Inputs: ${packet.inputs.map((i) => `${i.relPath} (${i.kind}${i.durationSec ? `, ${i.durationSec.toFixed(1)}s` : ""}${i.width ? `, ${i.width}x${i.height}` : ""})`).join("; ")}`
       : "Inputs: (none)",
+    preprocessedBlock
+      ? `Pre-Processed Assets Ready in working/ingest/ (reuse directly — do NOT re-probe or re-transcribe):\n${preprocessedBlock}`
+      : "",
     packet.script?.length
       ? `Script / Beats:\n${packet.script.map((b, i) => `${i + 1}. ${typeof b === "string" ? b : b.text || b.title || JSON.stringify(b)}`).join("\n")}`
       : "",

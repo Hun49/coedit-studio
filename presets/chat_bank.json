@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "description": "Curated conversational replies, studio suggestions, and slot words adapted dynamically by CoEdit Brain.",
+  "categories": {
+    "greeting": [
+      "Hey! Good to see you — what are we creating or figuring out today?",
+      "Hey there! Tell me what vibe or clip you're working with, or ask anything before we jump in.",
+      "Hey! Ready whenever you are — we can brainstorm ideas, inspect clips, or plan an edit step by step."
+    ],
+    "explore_open": [
+      "Take your time — are you picturing a punchy vertical short, a widescreen YouTube piece, or still exploring?",
+      "We can keep things open until a direction clicks: tell me where you'll post it or what mood you want.",
+      "Let's shape the idea first before locking anything — what story, product, or feeling do you want viewers to get?"
+    ],
+    "suggest_format_ratio": [
+      "Go with 9:16 vertical (1080x1920) for TikTok, Reels, and Shorts; 16:9 widescreen (1920x1080) for YouTube; or 4:5 portrait for Instagram feed.",
+      "Ratio quick guide: 9:16 fills full phone screens on TikTok/Reels/Shorts, while 16:9 works best for YouTube videos and channel banners."
+    ],
+    "suggest_style_templates": [
+      "Great starter directions: Kinetic Dark (launch_card_9x16) for crisp high-contrast reveals, Warm Gold (chapter_reel_9x16) for rich cinematic beats, Neon Launch (stat_callout_9x16) for hype energy, or Clean Editorial (promo_card_square_portrait).",
+      "We have ready motion & banner starters like launch_card_9x16, chapter_reel_9x16, stat_callout_9x16, youtube_banner_16x9, and promo_card_square_portrait — pick a mood and we can customize it."
+    ],
+    "clip_ingested_summary": [
+      "I looked over {clip_name} ({duration}): {audio_note} {captions_note} Want to cut it to the beats, keep original dialogue/captions, or swap in a cleaner track?",
+      "{clip_name} is prepped ({duration}) with scene cuts and audio extracted cleanly. Should we keep the voice and captions, or switch to music-only beat sync?"
+    ],
+    "pivot_acknowledged": [
+      "Got it — updated {changed_summary}. Want to tweak anything else before we draft the plan?",
+      "Switched that over cleanly ({changed_summary}). Keep refining the direction or say build it whenever you're ready.",
+      "No problem at all — locked in {changed_summary} in your draft notes. Anything else you want to adjust?"
+    ],
+    "consult_handoff_intro": [
+      "Checking that with your coding/design agent now using your project files…",
+      "Good question — asking your CLI agent to inspect the details cleanly…"
+    ],
+    "consult_relay_frame": [
+      "Here's what came back from inspecting your workspace: {answer}",
+      "Checked with your agent: {answer}"
+    ],
+    "ready_to_build_nudge": [
+      "Here's where your idea stands: {pref_summary}. Want any changes first, or ready for me to map the plan?",
+      "Your direction is shaping up nicely ({pref_summary}) — tweak anything you want or say build it to move forward."
+    ]
+  },
+  "word_bank": {
+    "transitions": [
+      "Sounds good",
+      "Got it",
+      "Love that direction",
+      "Good call",
+      "Makes total sense"
+    ],
+    "mood_descriptors": [
+      "Kinetic Dark (bold, high-contrast, modern)",
+      "Warm Gold (cinematic, glowing, editorial)",
+      "Neon Launch (electric, crisp, high-energy)",
+      "Clean Editorial (minimal, light, spacious)"
+    ],
+    "audio_options": [
+      "keep original clip audio",
+      "strip original sound (-nosound) for music beat sync",
+      "duck music behind voiceover/dialogue"
+    ],
+    "caption_options": [
+      "keep auto-transcribed captions",
+      "restyle bold 9:16 captions",
+      "remove captions clean"
+    ],
+    "confirm_cues": [
+      "Want to tweak anything else, or should we turn this into a build plan?",
+      "Feel free to shift the mood, ratio, or sound — we won't render until you give the go-ahead."
+    ]
+  }
+}

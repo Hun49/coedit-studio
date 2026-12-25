@@ -1336,7 +1336,7 @@ svg.ico,
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-secondary);
-  max-width: 240px;
+  max-width: 320px;
 }
 .file-pill .fp-bucket {
   color: var(--text-tertiary);
@@ -1348,6 +1348,15 @@ svg.ico,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.file-pill .fp-ingest {
+  font-size: 9.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.file-pill .fp-ingest.is-ready {
+  color: var(--good, #34d399);
 }
 .message-list {
   display: flex;

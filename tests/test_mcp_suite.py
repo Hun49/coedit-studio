@@ -1064,3 +1064,93 @@ def test_media_reframe_title_overlay_and_macos_pc_control_fixes(tmp_path: Path, 
     assert ck == {"ok": True, "clicked_xy": [120, 240]}
     bad_ck = pc.click_element("Finder", x=-5, y=10)
     assert bad_ck["ok"] is False and bad_ck["error"] == "invalid_coordinates"
+
+
+def test_extract_audio_and_media_proxy(tmp_path: Path, monkeypatch) -> None:
+    """Verify coedit_media audio extraction, optional video strip, conditional 540p proxy, and path containment."""
+    ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    if not Path(ffmpeg).exists():
+        pytest.skip("ffmpeg not available")
+
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+    from coedit_media import server as media
+
+    proj = tmp_path / "projects" / "demo-ingest"
+    inputs = proj / "inputs"
+    ingest = proj / "working" / "ingest"
+    inputs.mkdir(parents=True)
+    ingest.mkdir(parents=True)
+
+    av_clip = inputs / "speech_clip.mp4"
+    silent_clip = inputs / "silent_clip.mp4"
+    large_clip = inputs / "ultra_vertical.mp4"
+
+    subprocess.run(
+        [
+            ffmpeg, "-y",
+            "-f", "lavfi", "-i", "color=c=navy:s=720x1280:d=1.2:r=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1.2:sample_rate=48000",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+            str(av_clip),
+        ],
+        check=True, capture_output=True, timeout=30,
+    )
+    subprocess.run(
+        [
+            ffmpeg, "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.8:r=24",
+            "-c:v", "libx264", "-preset", "ultrafast", "-an",
+            str(silent_clip),
+        ],
+        check=True, capture_output=True, timeout=30,
+    )
+    subprocess.run(
+        [
+            ffmpeg, "-y",
+            "-f", "lavfi", "-i", "color=c=teal:s=1280x2276:d=0.8:r=30",
+            "-c:v", "libx264", "-preset", "ultrafast", "-an",
+            str(large_clip),
+        ],
+        check=True, capture_output=True, timeout=30,
+    )
+
+    out_m4a = ingest / "speech_clip_audio.m4a"
+    out_nosound = ingest / "speech_clip_nosound.mp4"
+    ext = media.extract_audio_from_media(
+        str(av_clip),
+        str(out_m4a),
+        output_format="m4a",
+        strip_video_path=str(out_nosound),
+    )
+    assert ext["ok"] is True
+    assert ext["has_audio"] is True
+    assert out_m4a.is_file() and out_m4a.stat().st_size > 0
+    assert out_nosound.is_file() and ext.get("stripped_has_audio") is False
+    assert media.probe_media(str(out_nosound))["has_audio"] is False
+
+    silent_res = media.extract_audio_from_media(str(silent_clip), str(ingest / "silent_audio.m4a"))
+    assert silent_res["ok"] is True
+    assert silent_res["has_audio"] is False
+    assert silent_res["skipped"] == "no_audio_stream"
+
+    escaped = media.extract_audio_from_media(str(av_clip), str(tmp_path / "escaped.m4a"))
+    assert escaped["ok"] is False and escaped["error"] == "unsafe_path_outside_project"
+
+    sym_target = ingest / "sym_audio.m4a"
+    sym_target.symlink_to(tmp_path / "outside.m4a")
+    sym_res = media.extract_audio_from_media(str(av_clip), str(sym_target))
+    assert sym_res["ok"] is False and sym_res["error"] == "unsafe_symlink"
+
+    proxy_out = ingest / "ultra_vertical_proxy_540p.mp4"
+    px = media.create_media_proxy(str(large_clip), str(proxy_out), max_short_side=540, fps=24)
+    assert px["ok"] is True
+    assert px["width"] == 540
+    assert px["height"] == 960
+    assert abs(float(px["fps"]) - 24.0) < 0.5
+    assert proxy_out.is_file() and proxy_out.stat().st_size > 0
+
+    no_vid = media.create_media_proxy(str(out_m4a), str(ingest / "bad_proxy.mp4"))
+    assert no_vid["ok"] is False and no_vid["error"] == "no_video_stream"
+
+    bad_proxy_esc = media.create_media_proxy(str(large_clip), str(tmp_path / "esc_proxy.mp4"))
+    assert bad_proxy_esc["ok"] is False and bad_proxy_esc["error"] == "unsafe_path_outside_project"

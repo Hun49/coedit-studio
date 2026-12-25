@@ -422,13 +422,26 @@ export async function evaluateEndpoint({
       model: modelLabel,
       messages,
       temperature: 0,
-      max_tokens: rec.task === "plan" ? 380 : rec.task === "route" ? 320 : 240,
+      max_tokens: rec.task === "plan" ? 560 : rec.task === "route" ? 440 : 300,
       chat_template_kwargs: { enable_thinking: false },
     };
     if (useJsonSchema && schema.task_schemas?.[rec.task]) {
+      const baseSchema = schema.task_schemas[rec.task];
+      const strictSchema =
+        rec.task === "route"
+          ? {
+              ...baseSchema,
+              required: Array.from(new Set([...(baseSchema.required || []), "card", "template_id", "preset_id"])),
+            }
+          : rec.task === "reply"
+          ? {
+              ...baseSchema,
+              required: Array.from(new Set([...(baseSchema.required || []), "next_card"])),
+            }
+          : baseSchema;
       body.response_format = {
         type: "json_schema",
-        json_schema: { name: `brain2_${rec.task}`, strict: true, schema: schema.task_schemas[rec.task] },
+        json_schema: { name: `brain2_${rec.task}`, strict: true, schema: strictSchema },
       };
     }
 

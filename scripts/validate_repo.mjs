@@ -101,6 +101,7 @@ function main() {
     ".cursor/mcp.json",
     ".claude/settings.json",
     "presets/defaults.json",
+    "presets/chat_bank.json",
     "skills/external-catalog.json",
     "plugins/coedit/plugin.json",
     "plugins/coedit/mcp_config.json",

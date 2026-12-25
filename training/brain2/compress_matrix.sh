@@ -34,7 +34,7 @@ IMATRIX_PATH="$OUT_DIR/${BASE_NAME}.imatrix"
 
 if [ -n "$LLAMA_IMATRIX" ] && [ -x "$LLAMA_IMATRIX" ] && [ ! -f "$IMATRIX_PATH" ]; then
   echo "[compress_matrix] Generating CoEdit domain imatrix -> $IMATRIX_PATH"
-  "$LLAMA_IMATRIX" -m "$INPUT_GGUF" -f "$CALIB_FILE" -c 1024 --chunks 24 -o "$IMATRIX_PATH" >/dev/null 2>&1 || true
+  "$LLAMA_IMATRIX" -m "$INPUT_GGUF" -f "$CALIB_FILE" -c 512 --chunks 16 -o "$IMATRIX_PATH" >/dev/null 2>&1 || true
 fi
 
 quantize_one() {

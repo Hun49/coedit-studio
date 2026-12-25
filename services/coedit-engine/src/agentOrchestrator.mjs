@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { mediateAgentOutcome, narrateLiveProgress } from "./brain/brainService.mjs";
+import { mediateAgentOutcome, narrateLiveProgress, normalizeBrainMode } from "./brain/brainService.mjs";
+import { formatPreprocessedAssetsSummary } from "./brain/mediaPreprocess.mjs";
 import { buildCompactExecutionPrompt } from "./brain/packetCompiler.mjs";
 import { parseAgyStreamLine, parseDriverStreamLine, resolveDriverCommand } from "./cliDrivers.mjs";
 import { buildAugmentedEnv, findBinary } from "./envPath.mjs";
@@ -174,7 +175,7 @@ export class AgentOrchestrator {
     }
   }
 
-  async _buildTurnPrompt(slug, userPrompt, isFirstTurnInSession, { isSteer = false } = {}) {
+  async _buildTurnPrompt(slug, agentPrompt, isFirstTurnInSession, { isSteer = false, turnKind = "build" } = {}) {
     const detail = await getProjectTurnContext(this.coeditRoot, slug);
     const rev = detail?.state?.revision || 1;
     const phase = detail?.state?.phase || "intake";
@@ -187,7 +188,30 @@ export class AgentOrchestrator {
     const disabledNote = disabledServers.length
       ? `- Disabled MCP servers by user in Settings (do NOT call tools from): ${disabledServers.map((s) => `coedit-${s}`).join(", ")}`
       : "";
-    if (!isFirstTurnInSession && !isSteer) return userPrompt;
+    if (turnKind === "consult") {
+      const inputsList = detail?.inputs?.map((f) => f.relPath) || [];
+      const ingestSummary = formatPreprocessedAssetsSummary(detail?.mediaManifest, { includePromptHints: true });
+      const prefs = detail?.brainState?.locked_preferences;
+      const prefsText =
+        prefs && typeof prefs === "object" && Object.keys(prefs).length
+          ? Object.entries(prefs)
+              .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "")
+              .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join("|") : v}`)
+              .join(", ")
+          : "";
+      return [
+        `[CoEdit AI Technical Consultation · project=${slug}]`,
+        `- The user asked a creative design or technical question that CoEdit AI escalated to you as middleman.`,
+        `- Project directory: projects/${slug}/ · Input files (${inputsList.length}): ${inputsList.join(", ") || "(none)"}`,
+        ...(prefsText ? [`- Living user preferences so far: ${prefsText}`] : []),
+        ...(ingestSummary ? ["- Pre-processed media already ready under working/ingest/:", ingestSummary] : []),
+        ...(disabledNote ? [disabledNote] : []),
+        `- Answer clearly, concisely, and accurately (inspecting repo/workspace files or referencing working/ingest/ artifacts if helpful). Do NOT start final rendering or overwrite deliverables unless the user explicitly asks to build/edit files now.`,
+        "",
+        agentPrompt,
+      ].join("\n");
+    }
+    if (!isFirstTurnInSession && !isSteer) return agentPrompt;
     if (isSteer) {
       return [
         `[Mid-Task Course Adjustment from User · project=${slug} · phase=${phase} · revision=v${rev}]`,
@@ -198,7 +222,7 @@ export class AgentOrchestrator {
         `- When presenting a brief, preview, or final cut for review, summarize what you built and ask targeted feedback questions. If the user rejects it or asks to redo/re-script, call reset_project_for_revision(slug="${slug}", ...) to archive old drafts cleanly (never deleting inputs/), rewrite deeper, and re-run subagents + Vision QA.`,
         "",
         "User adjustment:",
-        userPrompt,
+        agentPrompt,
       ].join("\n");
     }
     // If CoEdit Brain already compiled & locked an execution packet, send the compact execution handoff
@@ -212,24 +236,26 @@ export class AgentOrchestrator {
           return [
             compact,
             ...(disabledNote ? [disabledNote] : []),
-            ...(userPrompt ? ["", "Additional user note:", userPrompt] : []),
+            ...(agentPrompt ? ["", "Additional user note:", agentPrompt] : []),
           ].join("\n");
         }
       } catch {}
     }
     const inputsList = detail?.inputs?.map((f) => f.relPath) || [];
+    const rawIngestSummary = formatPreprocessedAssetsSummary(detail?.mediaManifest, { includePromptHints: true });
     const header = [
       `[CoEdit Session Context]`,
       `- Active project slug: ${slug} (revision v${rev})`,
       `- Project directory: projects/${slug}/`,
       `- Current input files (${inputsList.length}): ${inputsList.join(", ") || "(none uploaded yet)"}`,
+      ...(rawIngestSummary ? [`- Pre-processed assets ready in working/ingest/ (reuse directly):`, rawIngestSummary] : []),
       ...(speedNote ? [speedNote] : []),
       ...(disabledNote ? [disabledNote] : []),
       `- Follow CoEdit workflow: run coedit_preflight_check, clarify creative vision in plain non-technical terms if vague, use parallel coedit_media_editor/coedit_designer/coedit_3d_artist/coedit_app_controller/coedit_qa_reviewer subagents cleanly (coedit-subagent-directing), request missing skills/CLIs/plugins via request_capability_install (never run unconsented installs), require real fast quality="preview" previews under projects/${slug}/preview/ before final outputs, ask user feedback at reviews, and call reset_project_for_revision if the user rejects a pass and asks for a remake.`,
       "",
       "User request:",
     ].join("\n");
-    return `${header}\n${userPrompt}`;
+    return `${header}\n${agentPrompt}`;
   }
 
   async _persistConversationId(slug, conversationId, driver = "") {
@@ -274,8 +300,20 @@ export class AgentOrchestrator {
     return legacy;
   }
 
-  async sendChatMessage({ slug, prompt, driver = "", model = "", effort = "", attachments = [], mode = "queue" }) {
+  async sendChatMessage({
+    slug,
+    prompt,
+    agentPrompt = "",
+    turnKind = "build",
+    driver = "",
+    model = "",
+    effort = "",
+    attachments = [],
+    mode = "queue",
+  }) {
     const cleanPrompt = String(prompt || "").trim();
+    const cleanAgentPrompt = String(agentPrompt || cleanPrompt).trim();
+    const cleanKind = turnKind === "consult" ? "consult" : "build";
     if (!cleanPrompt) {
       return { ok: false, error: "empty_prompt" };
     }
@@ -369,7 +407,7 @@ export class AgentOrchestrator {
     }
 
     return new Promise((resolve) => {
-      sess.queue.push({ userPrompt: cleanPrompt, isSteer: steerMode, resolve });
+      sess.queue.push({ userPrompt: cleanPrompt, agentPrompt: cleanAgentPrompt, turnKind: cleanKind, isSteer: steerMode, resolve });
       if (!sess.busy) {
         this._drainQueue(sess);
       } else {
@@ -465,10 +503,10 @@ export class AgentOrchestrator {
           activeTools: turn.tools || [],
           elapsedSec,
           tickIndex: idx,
-          brainConfig: { brainMode: profile.brainMode || "auto", localLlmModel: profile.localLlmModel || "", useOllama: Boolean(profile.brainUseOllama) },
+          brainConfig: { brainMode: normalizeBrainMode(profile.brainMode || "auto"), localLlmModel: profile.localLlmModel || "", useOllama: Boolean(profile.brainUseOllama) },
           localLlm: this.localLlm,
         }),
-        new Promise((r) => setTimeout(() => r(null), 1600)),
+        new Promise((r) => setTimeout(() => r(null), 3400)),
       ]);
       if (thought && sess.activeTurn === turn && sess.busy) {
         this.emitEvent("brain.thinking", {
@@ -509,20 +547,21 @@ export class AgentOrchestrator {
       mediateAgentOutcome({
         coeditRoot: this.coeditRoot,
         bundleRoot: this.bundleRoot,
-        userGoal: detail?.state?.user_prompt || turn?.userPrompt || "",
+        userGoal: turn?.userPrompt || detail?.state?.user_prompt || "",
         rawText: rawText || "",
         status,
         errDetail,
         tools: turn?.tools || [],
         detail,
+        turnKind: turn?.turnKind || "build",
         brainConfig: {
-          brainMode: profile.brainMode || "auto",
+          brainMode: normalizeBrainMode(profile.brainMode || "auto"),
           localLlmModel: profile.localLlmModel || "",
           useOllama: Boolean(profile.brainUseOllama),
         },
         localLlm: this.localLlm,
       }),
-      new Promise((r) => setTimeout(() => r(null), 4600)),
+      new Promise((r) => setTimeout(() => r(null), 7500)),
     ]).catch(() => null);
 
     const cleanRaw = String(rawText || "");
@@ -530,7 +569,12 @@ export class AgentOrchestrator {
     const isErr = String(status).toUpperCase() === "ERROR";
     const summaryText = mediated?.summary || "";
     const content = isErr ? fallbackText : summaryText || fallbackText;
-    const rawContent = isErr ? fallbackText : mediated?.rawContent && mediated.rawContent !== content ? mediated.rawContent : "";
+    const rawContent =
+      isErr
+        ? fallbackText
+        : mediated?.rawContent && mediated.rawContent !== content
+        ? mediated.rawContent
+        : "";
     return appendProjectMessage(this.coeditRoot, sess.slug, {
       role: "assistant",
       content,
@@ -811,11 +855,12 @@ export class AgentOrchestrator {
     sess.turnsSent += 1;
     let wrappedPrompt;
     try {
-      wrappedPrompt = await this._buildTurnPrompt(sess.slug, next.userPrompt, isFirstTurn, {
+      wrappedPrompt = await this._buildTurnPrompt(sess.slug, next.agentPrompt || next.userPrompt, isFirstTurn, {
         isSteer: Boolean(next.isSteer),
+        turnKind: next.turnKind || "build",
       });
     } catch {
-      wrappedPrompt = next.userPrompt;
+      wrappedPrompt = next.agentPrompt || next.userPrompt;
     }
     if (!sess.busy || !this.sessions.has(sess.slug)) {
       try {
@@ -834,6 +879,7 @@ export class AgentOrchestrator {
     if (sess.driver === "agy") {
       sess.activeTurn = {
         userPrompt: next.userPrompt || "",
+        turnKind: next.turnKind || "build",
         text: "",
         tools: [],
         subagents: [],
@@ -878,6 +924,7 @@ export class AgentOrchestrator {
     sess.proc = child;
     sess.activeTurn = {
       userPrompt: next.userPrompt || "",
+      turnKind: next.turnKind || "build",
       text: "",
       error: "",
       stderr: "",

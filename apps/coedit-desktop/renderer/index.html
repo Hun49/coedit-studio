@@ -218,7 +218,7 @@
                 <div id="coeditWordmark" class="home-wordmark" aria-hidden="true">COEDIT</div>
               </div>
               <div class="hero-copy">
-                <p class="hero-main">Drop clips, images, audio anywhere — or just tell me what you're making.</p>
+                <p class="hero-main">Ask CoEdit AI anything, drop clips or images anywhere, or tell me what we're making.</p>
                 <p class="hero-sub">Video, images, audio, 3D models, briefs · paste or drop any files</p>
                 <div class="chip-row">
                   <button class="chip-btn" data-prompt="Create a quick 5-second test video with bold title text on a dark canvas and run Vision QC so I can verify CoEdit works on my computer.">5-sec beta check</button>
@@ -247,7 +247,7 @@
 
           <div id="composerBox" class="composer">
             <div id="attachmentTiles" class="attachment-tiles hidden"></div>
-            <textarea id="promptInput" rows="1" placeholder="Describe what you want…" aria-label="Message"></textarea>
+            <textarea id="promptInput" rows="1" placeholder="Ask CoEdit AI anything, or describe what you want to make…" aria-label="Message"></textarea>
             <div class="composer-controls">
               <div class="composer-left">
                 <button id="attachBtn" class="icon-btn" aria-label="Attach files" title="Attach clips, images, audio, or 3D assets"></button>
@@ -470,17 +470,16 @@
                   <span class="consent-status on" id="brainModeBadge">AUTO</span>
                 </div>
                 <select id="brainModeSelect" class="driver-select" style="width:100%;max-width:100%" aria-label="CoEdit Brain mode">
-                  <option value="auto">Auto — Local Brain 2 -> Gemini -> Playbook</option>
-                  <option value="local_llm">Local Brain 2 — private on-device model</option>
-                  <option value="gemini">Gemini Flash — uses your AI Studio key</option>
-                  <option value="rules">Built-in playbook — 0 tokens, fully local</option>
-                  <option value="cli_planner">One-shot CLI planner — active CLI agent</option>
+                  <option value="auto">Auto — Brain 2.1 Local Model -&gt; Gemini Flash</option>
+                  <option value="local_llm">Local Brain 2.1 — Private on-device model</option>
+                  <option value="gemini">Gemini Flash — Uses your AI Studio key</option>
+                  <option value="cli_planner">One-shot CLI planner — Active CLI agent</option>
                 </select>
                 <div class="brain-local-row" id="brainLocalRow">
-                  <span class="settings-hint" id="brainLocalMeta">Local Brain 2 checking device…</span>
+                  <span class="settings-hint" id="brainLocalMeta">Checking Brain 2.1 model…</span>
                   <button type="button" class="btn btn-secondary btn-sm" id="brainLocalToggleBtn" hidden>Start Brain</button>
                 </div>
-                <div class="settings-hint">Understands plain requests, picks skills/tools, asks clarifying questions, narrates progress, and translates responses cleanly.</div>
+                <div class="settings-hint">CoEdit Brain 2.1 understands plain requests, picks skills/tools, asks clarifying questions with cards, narrates live progress, and translates responses cleanly.</div>
               </div>
               <div class="settings-card">
                 <div class="settings-label-row">

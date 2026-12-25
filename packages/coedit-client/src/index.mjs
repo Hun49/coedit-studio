@@ -153,6 +153,10 @@ export class CoEditClient {
     return this._request("GET", `/api/projects/${encodeURIComponent(slug)}`);
   }
 
+  getMediaManifest(slug) {
+    return this._request("GET", `/api/projects/${encodeURIComponent(slug)}/media-manifest`);
+  }
+
   renameProject(slug, title) {
     return this._request("PATCH", `/api/projects/${encodeURIComponent(slug)}`, { title });
   }
@@ -262,7 +266,7 @@ export class CoEditClient {
     return this._request("POST", "/api/brain/model", { action, modelId });
   }
 
-  sendBrainTurn(slug, { prompt = "", driver = "", model = "", effort = "", attachments = [], autoDispatch = true, fromFreshTurn = false, cardSelections = null } = {}) {
+  sendBrainTurn(slug, { prompt = "", driver = "", model = "", effort = "", attachments = [], autoDispatch = true, fromFreshTurn = false, cardSelections = null, allowCards = false, skipPlan = false } = {}) {
     return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/brain-turn`, {
       prompt,
       driver,
@@ -271,6 +275,8 @@ export class CoEditClient {
       attachments,
       autoDispatch,
       fromFreshTurn,
+      ...(typeof allowCards === "boolean" ? { allowCards } : {}),
+      ...(typeof skipPlan === "boolean" && skipPlan ? { skipPlan } : {}),
       ...(cardSelections && typeof cardSelections === "object" ? { cardSelections } : {}),
     });
   }

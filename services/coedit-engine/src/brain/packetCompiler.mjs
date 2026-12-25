@@ -77,7 +77,15 @@ export function compileExecutionPacket({
     rules: extractSkillSnippet(id, roots),
   }));
 
-  const isStill = Number(intake?.answers?.lengthSec || 0) === 0 || intake?.workflowId === "thumbnail_poster";
+  const recipeKind = plan?.recipe?.kind || intake?.recipe?.kind || "";
+  const isStillRecipe = recipeKind === "thumbnail" || recipeKind === "html_banner";
+  const isVideoRecipe = ["html_motion", "reframe", "reframe_caption", "beat_cut"].includes(recipeKind);
+  const isStill =
+    isStillRecipe ||
+    (!isVideoRecipe &&
+      (Number(intake?.answers?.lengthSec || 0) === 0 ||
+        intake?.workflowId === "thumbnail_poster" ||
+        intake?.workflowId === "image_thumbnail"));
   const outputPath = isStill
     ? `projects/${slug}/outputs/${slug}-final.png`
     : `projects/${slug}/outputs/${slug}-final.mp4`;
@@ -108,6 +116,12 @@ export function compileExecutionPacket({
   const resolvedAspect = intake?.answers?.aspect || livingPrefs.aspect || "9:16";
   const resolvedMood = intake?.answers?.mood || livingPrefs.mood || "clean";
   const resolvedAudioMode = intake?.answers?.audioMode || livingPrefs.audioMode || "keep";
+  const resolvedStripAudio =
+    typeof intake?.answers?.stripAudio === "boolean"
+      ? intake.answers.stripAudio
+      : typeof livingPrefs.stripAudio === "boolean"
+      ? livingPrefs.stripAudio
+      : null;
   const resolvedCaptionsKeep =
     typeof intake?.answers?.captionsKeep === "boolean"
       ? intake.answers.captionsKeep
@@ -160,6 +174,7 @@ export function compileExecutionPacket({
       templateId: resolvedTemplateId,
       lengthSec: resolvedLengthSec,
       audioMode: resolvedAudioMode,
+      ...(resolvedStripAudio !== null ? { stripAudio: resolvedStripAudio } : {}),
       ...(resolvedCaptionsKeep !== null ? { captionsKeep: resolvedCaptionsKeep } : {}),
       speedProfile: intake?.answers?.speedProfile || "guided",
       notes: intake?.notes || "",

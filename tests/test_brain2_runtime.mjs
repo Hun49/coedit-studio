@@ -49,6 +49,45 @@ test("Presets, parametric templates catalog, and studioSync bundle integrity", (
   });
   assert.equal(hit?.template?.id, "launch_card_9x16");
 
+  const stickHit = matchStarterTemplate({
+    prompt: "make an 8-beat stickman story short for reels",
+    workflowId: "stickman",
+    answers: { aspect: "9:16", mood: "dark" },
+    media: [],
+    catalog,
+    presets,
+  });
+  assert.equal(stickHit?.template?.id, "stickman_story_9x16");
+  assert.equal(stickHit?.presetId, "stickman-neon-3d");
+
+  const rbxHit = matchStarterTemplate({
+    prompt: "make a viral roblox story 9:16 short",
+    workflowId: "roblox",
+    answers: { aspect: "9:16" },
+    media: [],
+    catalog,
+    presets,
+  });
+  assert.equal(rbxHit?.template?.id, "roblox_story_9x16");
+  assert.equal(rbxHit?.presetId, "roblox-blockbuster");
+
+  const blenderSkip = matchStarterTemplate({
+    prompt: "render a 3D stickman rig in Blender Cycles",
+    workflowId: "three_d",
+    answers: { aspect: "16:9" },
+    media: [],
+    catalog,
+    presets,
+  });
+  assert.equal(blenderSkip, null);
+
+  const prefPatch = brainSvc.extractPreferencePatch("actually switch to stickman paper and strip sound nosound", {
+    coeditRoot: REPO_ROOT,
+  });
+  assert.equal(prefPatch.presetId, "stickman-paper");
+  assert.equal(prefPatch.audioMode, "beat_sync");
+  assert.equal(prefPatch.stripAudio, true);
+
   const packEntries = collectStudioPackEntries(REPO_ROOT).map((e) => e.relPath);
   assert.ok(packEntries.includes("templates/catalog.json"));
   assert.ok(packEntries.includes("templates/html-motion/launch_card_9x16.html"));
@@ -1074,6 +1113,15 @@ test("Background media ingest runs automatically on upload and middleman chat ba
     assert.equal(item.proxyStatus, "skipped_small");
     assert.ok(["ready", "not_installed", "silent"].includes(item.captionsStatus));
 
+    // 0. Attachments-only drop routes through Brain ingest summary without 400 or CLI tokens
+    const t0 = await client.sendBrainTurn(slug, {
+      prompt: "",
+      attachments: [{ name: "sample_clip.mp4", kind: "video" }],
+    });
+    assert.equal(t0.ok, true);
+    assert.equal(t0.mode, "chat");
+    assert.equal(capturedCliPrompts.length, 0);
+
     // 1. Style/template chat keeps exploring using curated bank + ingested facts + 0 CLI calls
     const t1 = await client.sendBrainTurn(slug, { prompt: "what styles or templates do we have?" });
     assert.equal(t1.mode, "chat");
@@ -1121,6 +1169,171 @@ test("Background media ingest runs automatically on upload and middleman chat ba
     client.disconnectEvents();
     await engine.close();
     await new Promise((r) => brainMock.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Chat truth guard blocks unrendered lies, local slot drift stays grounded, and clip trim gets direct reframe recipe", async (t) => {
+  const ffmpeg = findBinary(["ffmpeg", "ffmpeg.exe"]);
+  if (!ffmpeg) {
+    t.skip("ffmpeg binary required for clip trim intake regression test");
+    return;
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "coedit-truth-reframe-"));
+  mkdirSync(path.join(tmpRoot, ".coedit"), { recursive: true });
+  mkdirSync(path.join(tmpRoot, "projects"), { recursive: true });
+
+  const sampleMp4 = path.join(tmpRoot, "demo_clip.mp4");
+  execFileSync(ffmpeg, [
+    "-y",
+    "-f", "lavfi", "-i", "color=c=navy:s=640x360:d=2.0:r=24",
+    "-f", "lavfi", "-i", "sine=frequency=440:duration=2.0:sample_rate=48000",
+    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+    sampleMp4,
+  ]);
+
+  const fakeLlm = http.createServer(async (req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    if (req.url === "/v1/chat/completions") {
+      let bodyStr = "";
+      for await (const c of req) bodyStr += c;
+      const body = JSON.parse(bodyStr || "{}");
+      const sys = String(body.messages?.[0]?.content || "");
+      const usr = String(body.messages?.[body.messages.length - 1]?.content || "");
+      let content = "";
+      if (sys.includes("<task:converse_classify>")) {
+        const latest = usr.split("Latest user message:").pop() || usr;
+        content = JSON.stringify({
+          mode: /trim this clip|stickman story/i.test(latest) ? "creative" : "chat",
+          needs_agent: false,
+        });
+      } else if (sys.includes("You are CoEdit AI — CoEdit Studio's warm, helpful AI middleman.")) {
+        // Simulated 0.5B hallucinated build/render leak on empty-prompt attachment upload
+        content = "Great — composed and encoded the 540x960 draft for outputs/demo-final.mp4 at 24fps.";
+      } else if (usr.startsWith("<task:route>")) {
+        if (/trim/i.test(usr)) {
+          content = JSON.stringify({
+            action: "dispatch_agent",
+            workflow: "video_edit",
+            skills: ["coedit-media-ffmpeg"],
+            tools: ["trim_concat_and_reframe"],
+            clarify_question: null,
+            choices: [],
+            card: null,
+            template_id: null,
+            preset_id: null,
+            agent_brief: "Trim uploaded clip to 1s 9:16 vertical.",
+          });
+        } else {
+          content = JSON.stringify({
+            action: "dispatch_agent",
+            workflow: "image_thumbnail",
+            skills: ["coedit-image-design"],
+            tools: ["create_thumbnail_or_poster"],
+            clarify_question: null,
+            choices: [],
+            card: null,
+            template_id: "youtube_banner_16x9",
+            preset_id: null,
+            agent_brief: "Stickman story short.",
+          });
+        }
+      } else if (usr.startsWith("<task:plan>")) {
+        if (/trim/i.test(usr)) {
+          content = JSON.stringify({
+            title: "1s TikTok Clip",
+            summary: "Trim clip to 1s 9:16.",
+            script: ["Trim start 0..1s"],
+            steps: ["Reframe clip", "Inspect video QC"],
+            route: "cli_agent",
+            recipe: { kind: "reframe", aspect: "9:16" },
+          });
+        } else {
+          content = JSON.stringify({
+            title: "STICKY V2",
+            summary: "Stickman Neon 3D Short",
+            script: ["Opening hook"],
+            steps: ["Render preview"],
+            route: "cli_agent",
+            recipe: {
+              kind: "html_motion",
+              templateId: "stickman_story_9x16",
+              presetId: "stickman-neon-3d",
+              slots: { headline: "STICKY V2", subheadline: "captions_only" },
+            },
+          });
+        }
+      } else {
+        content = JSON.stringify({ ok: true });
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => fakeLlm.listen(0, "127.0.0.1", r));
+
+  const engine = await createCoeditEngine({
+    coeditRoot: tmpRoot,
+    port: 0,
+    mockBrainUrl: `http://127.0.0.1:${fakeLlm.address().port}`,
+  });
+  const client = new CoEditClient({ baseUrl: engine.url, token: engine.token });
+
+  try {
+    // 1. Upload + empty prompt chat must suppress hallucinated outputs/ renders
+    const p1 = await client.createProject({ prompt: "Clip test" });
+    const slug = p1.project.slug;
+    const form = new FormData();
+    form.append("file", new Blob([readFileSync(sampleMp4)], { type: "video/mp4" }), "demo_clip.mp4");
+    const up = await fetch(`${engine.url}/api/projects/${slug}/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${engine.token}` },
+      body: form,
+    });
+    assert.equal(up.status, 200);
+
+    const chatRes = await client.sendBrainTurn(slug, {
+      prompt: "",
+      attachments: [{ name: "demo_clip.mp4", kind: "video" }],
+    });
+    assert.equal(chatRes.mode, "chat");
+    assert.doesNotMatch(chatRes.message?.content || "", /composed and encoded|outputs\/|540x960|24fps/i);
+
+    // 2. Trim request gets direct reframe recipe with targetLengthSec: 1
+    const trimPlan = await client.sendBrainTurn(slug, {
+      prompt: "Trim this clip to 1s 9:16 vertical for TikTok keep audio",
+    });
+    assert.equal(trimPlan.mode, "plan");
+    assert.equal(trimPlan.plan?.route, "direct");
+    assert.equal(trimPlan.plan?.recipe?.kind, "reframe");
+    assert.equal(trimPlan.plan?.recipe?.targetLengthSec, 1);
+
+    // 3. Stickman prompt keeps grounded slots (blocks STICKY V2 / 30-day transformation drift)
+    const p2 = await client.createProject({ prompt: "Create a neon 3D stickman story Short about midnight coding" });
+    const s2 = p2.project.slug;
+    const stickPlan = await client.sendBrainTurn(s2, {
+      prompt: "Create a neon 3D stickman story Short about midnight coding",
+      fromFreshTurn: true,
+    });
+    assert.equal(stickPlan.mode, "plan");
+    assert.equal(stickPlan.plan?.workflowId, "animation_edit");
+    assert.equal(stickPlan.plan?.recipe?.kind, "html_motion");
+    assert.equal(stickPlan.plan?.recipe?.templateId, "stickman_story_9x16");
+    assert.notEqual(stickPlan.plan?.recipe?.slots?.headline, "STICKY V2");
+    assert.notEqual(stickPlan.plan?.recipe?.slots?.subheadline, "captions_only");
+    assert.deepEqual(stickPlan.plan?.toolCalls, []);
+  } finally {
+    client.disconnectEvents();
+    await engine.close();
+    await new Promise((r) => fakeLlm.close(r));
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

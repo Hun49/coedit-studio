@@ -142,6 +142,10 @@ export const APP_LABELS = {
   handbrake: "HandBrake",
   vlc: "VLC",
   figma: "Figma",
+  roblox_studio: "Roblox Studio",
+  roblox: "Roblox Player",
+  stick_man: "Stick Man 3D",
+  canva: "Canva",
   cinema4d: "Cinema 4D",
   darktable: "darktable",
   logic_pro: "Logic Pro",
@@ -159,6 +163,9 @@ export function appTierLabel(app) {
   if (id === "ffmpeg_media") return "Video, captions & thumbnails";
   if (id === "capcut") return "Prepare drafts & sync exports";
   if (id === "blender") return "3D scenes & product shots";
+  if (id === "roblox_studio") return "StudioMCP, Luau scripts & playtests";
+  if (id === "roblox") return "Roblox gameplay capture";
+  if (id === "stick_man") return "3D stick-figure rigs, .glb & MCP";
   if (id === "davinci_resolve") return "Timeline grading & delivery";
   if (["photoshop", "after_effects", "premiere_pro", "illustrator"].includes(id)) return "Adobe creative suite";
   if (app?.category) return app.category;
@@ -177,6 +184,14 @@ export function installHint(id, platform) {
       : win
       ? "winget install BlenderFoundation.Blender"
       : "sudo snap install blender --classic",
+    roblox_studio: mac
+      ? "brew install --cask robloxstudio"
+      : win
+      ? "Install Roblox Studio from create.roblox.com"
+      : "Use Roblox Studio on macOS/Windows",
+    roblox: mac ? "brew install --cask roblox" : "Install Roblox from roblox.com",
+    stick_man: "Download Stick Man 3D (LynnColeArt/stickman) from github.com/LynnColeArt/stickman/releases",
+    canva: mac ? "Use Canva Web in Chrome CDP or install Canva Desktop" : "Use Canva Web in Chrome CDP",
     capcut: "Install CapCut Desktop from capcut.com and open it once.",
     davinci_resolve: "Install DaVinci Resolve, then enable External Scripting in Preferences.",
     photoshop: "Install Adobe Photoshop via Creative Cloud.",

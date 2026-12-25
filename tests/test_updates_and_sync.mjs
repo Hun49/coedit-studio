@@ -340,6 +340,27 @@ test("studioSync tar extractor rejects symlinks, PAX linkpath, and traversal whi
     assert.equal(mergedMcp.mcpServers["coedit-media"].v, 2);
     assert.equal(mergedMcp.mcpServers["custom-user-mcp"].command, "python");
 
+    // Same version without +pack.N suffix never overwrites an existing workspace on first check
+    const freshWs = path.join(tmp, "fresh-same-ver");
+    mkdirSync(path.join(freshWs, ".coedit"), { recursive: true });
+    writeFileSync(path.join(freshWs, "AGENTS.md"), "# Local 0.9.0-beta.1\n");
+    const sameBase = buildStudioPackArtifacts({
+      repoRoot: packSrc,
+      packVersion: "0.9.0-beta.1",
+      minAppVersion: "0.9.0-beta.1",
+    });
+    const sameBaseRes = await checkAndSyncStudioPack({
+      coeditRoot: freshWs,
+      appVersion: "0.9.0-beta.1",
+      fetchFn: async (url) =>
+        url.endsWith("studio-pack.json")
+          ? new Response(JSON.stringify(sameBase.manifest), { status: 200 })
+          : new Response(sameBase.tarBuffer, { status: 200 }),
+    });
+    assert.equal(sameBaseRes.upToDate, true);
+    assert.equal(sameBaseRes.applied, false);
+    assert.equal(readFileSync(path.join(freshWs, "AGENTS.md"), "utf8"), "# Local 0.9.0-beta.1\n");
+
     // Second run with same pack version short-circuits
     const noop = await checkAndSyncStudioPack({
       coeditRoot: ws,

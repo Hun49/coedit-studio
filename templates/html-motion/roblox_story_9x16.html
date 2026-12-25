@@ -22,24 +22,28 @@
   }
   svg { width: 100%; height: 100%; display: block; }
   .tag {
-    position: absolute; top: 230px; left: 50%; transform: translateX(-50%);
-    padding: 12px 28px; border-radius: 16px;
+    position: absolute; top: 10.5vh; left: 50%; transform: translateX(-50%);
+    padding: 1.1vw 2.6vw; border-radius: 16px;
     background: var(--accent); color: #082F49;
-    font-size: 24px; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase;
+    font-size: clamp(11px, 2.2vw, 24px); font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase;
+    white-space: nowrap;
   }
-  .hook { position: absolute; top: 315px; left: 68px; right: 68px; text-align: center; }
+  .hook { position: absolute; top: 15.5vh; left: 6.5vw; right: 6.5vw; text-align: center; }
   h1 {
-    font-size: 76px; line-height: 1.03; font-weight: 900; letter-spacing: -0.03em;
+    font-size: clamp(22px, 5.4vw, 62px); line-height: 1.05; font-weight: 900; letter-spacing: -0.03em;
     text-shadow: 0 8px 28px rgba(0,0,0,0.6);
+    overflow-wrap: break-word;
   }
   .bubble {
-    position: absolute; left: 90px; right: 90px; bottom: 500px; text-align: center;
-    padding: 20px 26px; border-radius: 20px; background: rgba(15,23,42,0.86);
-    border: 2px solid var(--accent); font-size: 40px; font-weight: 800; color: var(--text);
+    position: absolute; left: 8vw; right: 8vw; bottom: 18vh; text-align: center;
+    padding: 1.6vw 2.4vw; border-radius: 20px; background: rgba(15,23,42,0.86);
+    border: 2px solid var(--accent); font-size: clamp(15px, 3.2vw, 38px); line-height: 1.22; font-weight: 800; color: var(--text);
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   }
   .cta {
-    position: absolute; bottom: 420px; left: 50%; transform: translateX(-50%);
-    font-size: 26px; font-weight: 700; color: var(--accent); letter-spacing: 0.05em;
+    position: absolute; bottom: 11vh; left: 50%; transform: translateX(-50%);
+    font-size: clamp(11px, 2.2vw, 24px); font-weight: 700; color: var(--accent); letter-spacing: 0.05em;
+    white-space: nowrap;
   }
 </style>
 </head>

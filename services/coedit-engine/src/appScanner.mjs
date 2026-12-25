@@ -21,7 +21,7 @@ const EXTRA_CREATIVE_APPS = [
   { id: "vlc", label: "VLC", category: "Media Player", controllable: false, bins: ["vlc", "vlc.exe"], macApps: ["VLC.app"], winDirs: ["VideoLAN/VLC"] },
   { id: "figma", label: "Figma", category: "Design", controllable: true, bins: ["figma"], macApps: ["Figma.app"], winDirs: ["Figma"] },
   { id: "roblox_studio", label: "Roblox Studio", category: "3D & Game Studio", controllable: true, bins: ["RobloxStudio", "RobloxStudioBeta.exe"], macApps: ["RobloxStudio.app", "Roblox Studio.app"], winDirs: ["Roblox"] },
-  { id: "roblox", label: "Roblox Player", category: "3D & Game Capture", controllable: true, bins: ["RobloxPlayer", "RobloxPlayerBeta.exe"], macApps: ["Roblox.app"], winDirs: ["Roblox"] },
+  { id: "roblox_player", label: "Roblox Player", category: "3D & Game Capture", controllable: true, bins: ["RobloxPlayer", "RobloxPlayerBeta.exe"], macApps: ["Roblox.app"], winDirs: ["Roblox"] },
   { id: "stick_man", label: "Stick Man 3D", category: "3D Stickman & Animation", controllable: true, bins: ["stick-man", "stick-man.exe"], macApps: ["Stick Man.app"], winDirs: [] },
   { id: "canva", label: "Canva", category: "Design & Social", controllable: true, bins: ["Canva"], macApps: ["Canva.app"], winDirs: ["Canva"] },
   { id: "cinema4d", label: "Cinema 4D", category: "3D & Motion", controllable: true, bins: ["c4d"], macApps: ["Cinema 4D.app", "Maxon Cinema 4D 2024/Cinema 4D.app"], winDirs: ["Maxon Cinema 4D"] },
@@ -180,7 +180,9 @@ function buildSkillsFromMap(rawSkills) {
 
 function parsePythonOrNodeMcpTools(src, isNode) {
   if (isNode) {
-    return [...src.matchAll(/server\.registerTool\(\s*"([^"]+)"/g)].map((m) => m[1]);
+    const regMatches = [...src.matchAll(/server\.(?:registerTool|tool)\(\s*"([^"]+)"/g)].map((m) => m[1]);
+    if (regMatches.length) return regMatches;
+    return [...new Set([...src.matchAll(/\{\s*name:\s*"([a-z][a-z0-9_]+)"/g)].map((m) => m[1]))];
   }
   return [
     ...src.matchAll(
@@ -332,29 +334,40 @@ export async function listSkillsAndDomainsAsync(coeditRoot, fallbackRoot = "", {
   return result;
 }
 
-function resolveMcpEntryPath(cfgRoot, modArg) {
+function resolveMcpEntryPath(roots, modArg) {
+  const rootList = (Array.isArray(roots) ? roots : [roots]).filter(Boolean);
   const rel = String(modArg);
   const isNode = rel.endsWith(".mjs") || rel.endsWith(".js");
   const isDirectPy = rel.endsWith(".py");
   if (path.isAbsolute(rel) && existsSync(rel)) {
     return { isNode, entryPath: rel };
   }
-  const directCandidate = path.join(cfgRoot, rel);
-  if ((isNode || isDirectPy) && existsSync(directCandidate)) {
-    return { isNode, entryPath: directCandidate };
+  for (const root of rootList) {
+    const directCandidate = path.join(root, rel);
+    if ((isNode || isDirectPy) && existsSync(directCandidate)) {
+      return { isNode, entryPath: directCandidate };
+    }
+    const mcpCandidate =
+      isNode || isDirectPy
+        ? path.join(root, "mcp-servers", rel)
+        : path.join(root, "mcp-servers", rel, "server.py");
+    if (existsSync(mcpCandidate)) {
+      return { isNode, entryPath: mcpCandidate };
+    }
   }
+  const fallbackBase = rootList[0] || "";
   return {
     isNode,
     entryPath:
       isNode || isDirectPy
-        ? path.join(cfgRoot, "mcp-servers", rel)
-        : path.join(cfgRoot, "mcp-servers", rel, "server.py"),
+        ? path.join(fallbackBase, "mcp-servers", rel)
+        : path.join(fallbackBase, "mcp-servers", rel, "server.py"),
   };
 }
 
-function extractMcpToolNames(cfgRoot, modArg) {
+function extractMcpToolNames(roots, modArg) {
   if (!modArg) return [];
-  const { isNode, entryPath } = resolveMcpEntryPath(cfgRoot, modArg);
+  const { isNode, entryPath } = resolveMcpEntryPath(roots, modArg);
   if (!existsSync(entryPath)) return [];
   try {
     return parsePythonOrNodeMcpTools(readFileSync(entryPath, "utf8"), isNode);
@@ -363,9 +376,9 @@ function extractMcpToolNames(cfgRoot, modArg) {
   }
 }
 
-async function extractMcpToolNamesAsync(cfgRoot, modArg) {
+async function extractMcpToolNamesAsync(roots, modArg) {
   if (!modArg) return [];
-  const { isNode, entryPath } = resolveMcpEntryPath(cfgRoot, modArg);
+  const { isNode, entryPath } = resolveMcpEntryPath(roots, modArg);
   try {
     return parsePythonOrNodeMcpTools(await readFile(entryPath, "utf8"), isNode);
   } catch {
@@ -407,7 +420,7 @@ export function listConfiguredMcpServers(coeditRoot, fallbackRoot = "", { cache 
         const cmdArr = Array.isArray(spec.args) ? spec.args : Array.isArray(spec.command) ? spec.command : [];
         const modArg = cmdArr.length ? String(cmdArr[cmdArr.length - 1] || "") : "";
         if (byName.has(shortName)) continue;
-        const toolNames = extractMcpToolNames(cfgRoot, modArg);
+        const toolNames = extractMcpToolNames([cfgRoot, coeditRoot, fallbackRoot], modArg);
         byName.set(shortName, {
           id: key,
           name: shortName,
@@ -466,7 +479,7 @@ export async function listConfiguredMcpServersAsync(coeditRoot, fallbackRoot = "
 
   const resolved = await Promise.all(
     pendingSpecs.map(async (item) => {
-      const toolNames = await extractMcpToolNamesAsync(item.cfgRoot, item.modArg);
+      const toolNames = await extractMcpToolNamesAsync([item.cfgRoot, coeditRoot, fallbackRoot], item.modArg);
       return {
         id: item.key,
         name: item.shortName,

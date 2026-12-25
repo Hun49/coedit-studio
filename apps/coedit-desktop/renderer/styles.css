@@ -1292,6 +1292,8 @@ svg.ico,
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
+  max-width: 520px;
+  margin: 0 auto;
 }
 .chip-btn {
   height: 30px;
@@ -1307,6 +1309,13 @@ svg.ico,
 .chip-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.app-sub-note {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary);
 }
 
 /* conversation */
@@ -3532,8 +3541,8 @@ button.app-row:hover {
   padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 13px;
-  animation: row-in 200ms var(--ease) both;
-  animation-delay: calc(var(--i, 0) * 35ms);
+  animation: row-in 180ms var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 16ms);
 }
 .scan-row:last-child {
   border-bottom: none;
@@ -3564,8 +3573,8 @@ button.app-row:hover {
 .scan-row-icon.check path {
   stroke-dasharray: 24;
   stroke-dashoffset: 24;
-  animation: draw-check 240ms var(--ease) both;
-  animation-delay: calc(var(--i, 0) * 35ms + 120ms);
+  animation: draw-check 180ms var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 16ms + 60ms);
 }
 @keyframes draw-check {
   to {

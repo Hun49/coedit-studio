@@ -245,7 +245,11 @@ export async function checkAndSyncStudioPack({
     return out;
   }
 
-  if (!force && (curPackVersion === packVersion || compareSemver(packVersion, appVersion) < 0)) {
+  const cmp = compareSemver(packVersion, appVersion);
+  const remotePackNum = /\+pack\.(\d+)/i.exec(packVersion)?.[1] || "";
+  const curPackNum = /\+pack\.(\d+)/i.exec(curPackVersion)?.[1] || "";
+  const sameBaseNoNewerPack = cmp === 0 && (!remotePackNum || (curPackVersion && remotePackNum === curPackNum));
+  if (!force && (curPackVersion === packVersion || cmp < 0 || (!curPackVersion && sameBaseNoNewerPack))) {
     const out = {
       ok: true,
       upToDate: true,

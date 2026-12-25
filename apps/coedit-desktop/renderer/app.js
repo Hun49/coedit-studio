@@ -800,6 +800,8 @@ async function selectProject(slug) {
   renderPendingAttachments();
   renderSidebarProjects();
   renderRailProjects();
+  if ($("messageList")) $("messageList").innerHTML = "";
+  if ($("fileRibbon")) $("fileRibbon").innerHTML = "";
   renderActiveStage(true);
   const activeDriver = $("cliDriverSelect")?.value || "";
   if (activeDriver === "agy") {
@@ -831,10 +833,18 @@ async function selectProject(slug) {
 }
 
 function startNewProject() {
+  const wasInProject = Boolean(state.activeSlug);
   state.activeSlug = null;
   state.activeProject = null;
   for (const entry of state.pendingAttachments) revokeAttachment(entry);
   state.pendingAttachments = [];
+  if (wasInProject) {
+    const inp = $("promptInput");
+    if (inp) {
+      inp.value = "";
+      autoGrowInput();
+    }
+  }
   state.streamingText = "";
   state.streamingTools = [];
   state.streamingCallouts = [];
@@ -849,6 +859,8 @@ function startNewProject() {
   renderPendingAttachments();
   renderSidebarProjects();
   renderRailProjects();
+  if ($("messageList")) $("messageList").innerHTML = "";
+  if ($("fileRibbon")) $("fileRibbon").innerHTML = "";
   renderActiveStage();
   const wm = $("coeditWordmark");
   wm.classList.remove("wordmark-rise");
@@ -1009,6 +1021,7 @@ function previewGateHtml(proj) {
 }
 
 function deliveryCardHtml(proj) {
+  if (proj.state?.phase === "final_render") return "";
   const outputs = proj.files?.outputs || [];
   if (!outputs.length) return "";
   const slug = proj.slug;
@@ -1181,7 +1194,7 @@ function renderBrainInteractiveCard(rawKey, card, cardRole = "clarify") {
   </section>`;
 }
 
-function messageBlockHtml(m) {
+function messageBlockHtml(m, { showInteractive = true } = {}) {
   const role = m.role === "user" ? "user" : "assistant";
   const label = role === "user" ? "You" : "CoEdit AI";
   const attachments = Array.isArray(m.attachments) ? m.attachments : [];
@@ -1220,17 +1233,19 @@ function messageBlockHtml(m) {
           .join("")}</div>`
       : "";
   const cardHtml =
-    role === "assistant" && m.brainCard
+    role === "assistant" && showInteractive && m.brainCard
       ? renderBrainInteractiveCard(m.id || m.ts || "card", m.brainCard, "clarify")
-      : clarifyHtml;
+      : showInteractive
+      ? clarifyHtml
+      : "";
   const nextHtml =
-    role === "assistant" && Array.isArray(m.nextChoices) && m.nextChoices.length
+    role === "assistant" && showInteractive && Array.isArray(m.nextChoices) && m.nextChoices.length
       ? `<div class="brain-choice-row">${m.nextChoices
           .map((c) => `<button type="button" class="btn btn-ghost btn-sm" data-brain-next="${esc(c)}">${esc(c)}</button>`)
           .join("")}</div>`
       : "";
   const followCardHtml =
-    role === "assistant" && m.nextCard
+    role === "assistant" && showInteractive && m.nextCard
       ? renderBrainInteractiveCard(`${m.id || m.ts || "next"}-next`, m.nextCard, "next")
       : nextHtml;
   const rawHtml =
@@ -1795,11 +1810,12 @@ function renderActiveStage(forceScroll = false) {
     const mKey = m.id || `idx-${idx}`;
     const toolsCount = Array.isArray(m.tools) ? m.tools.length : 0;
     const attCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
-    const choiceSig = `${(m.clarifyChoices || []).length}:${(m.nextChoices || []).length}:${m.brainCard ? m.brainCard.fields?.length || 1 : 0}:${m.nextCard ? m.nextCard.fields?.length || 1 : 0}:${m.rawContent ? 1 : 0}`;
+    const showInteractive = idx === messages.length - 1 && proj.state?.phase !== "delivered";
+    const choiceSig = `${showInteractive ? 1 : 0}:${(m.clarifyChoices || []).length}:${(m.nextChoices || []).length}:${m.brainCard ? m.brainCard.fields?.length || 1 : 0}:${m.nextCard ? m.nextCard.fields?.length || 1 : 0}:${m.rawContent ? 1 : 0}`;
     items.push({
       key: `msg:${mKey}`,
       renderKey: `${mKey}:${m.status || ""}:${String(m.content || "").length}:${toolsCount}:${attCount}:${showMode}:${choiceSig}`,
-      render: () => messageBlockHtml(m),
+      render: () => messageBlockHtml(m, { showInteractive }),
     });
   }
   if (proj.intake && !proj.intake.confirmed && !(proj.files?.outputs || []).length) {
@@ -2109,6 +2125,10 @@ function serverLabel(name) {
     adobe: "Adobe",
     resolve: "Resolve",
     pc: "PC Control",
+    "explainer-video-studio": "Explainer Studio",
+    "roblox-studio-builtin": "Roblox Studio MCP",
+    "robloxstudio-mcp": "Roblox MCP",
+    "stick-man": "Stick Man MCP",
   };
   return map[name] || (name ? name.charAt(0).toUpperCase() + name.slice(1) : "Server");
 }
@@ -2816,10 +2836,14 @@ function renderToolingPanel() {
       const name = friendlyAppName(app);
       if (app.installed) {
         const isCoreBuiltin = app.id === "ffmpeg_media";
+        const surfaceNote =
+          app.id === "roblox_studio"
+            ? "Enable Studio MCP in Assistant settings"
+            : appTierLabel(app);
         return `<div class="app-item">
-          <div class="app-row" title="${esc(app.executable || app.tier || "")}">
+          <div class="app-row" title="${esc([app.executable, surfaceNote].filter(Boolean).join(" · "))}">
             <span class="status-dot green"></span>
-            <span class="row-name">${esc(name)}</span>
+            <span class="row-name">${esc(name)}${app.id === "roblox_studio" ? `<span class="app-sub-note">${esc(surfaceNote)}</span>` : ""}</span>
             <span class="app-state ${isCoreBuiltin ? "core" : "ready"}">${isCoreBuiltin ? "BUILT-IN" : "READY"}</span>
           </div>
         </div>`;
@@ -3277,7 +3301,12 @@ async function sendCurrentPrompt() {
 
     if (state.activeSlug !== slug) {
       state.activeSlug = slug;
-      if (newlyCreatedProject) state.activeProject = newlyCreatedProject;
+      if (newlyCreatedProject) {
+        state.activeProject = newlyCreatedProject;
+        if (!state.projects.some((p) => p.slug === newlyCreatedProject.slug)) {
+          state.projects = [newlyCreatedProject, ...state.projects];
+        }
+      }
       state.errorNotice = "";
       renderSidebarProjects();
       renderRailProjects();
@@ -3297,12 +3326,11 @@ async function sendCurrentPrompt() {
 
     const driver = $("cliDriverSelect").value;
     const driverCfg = getDriverCliSettings(driver);
-    const isFreshBrainStart = Boolean(newlyCreatedProject) && !wasBusy && !isSteering && Boolean(rawText);
+    const isFreshBrainStart = Boolean(newlyCreatedProject) && !wasBusy && !isSteering && (Boolean(rawText) || attachmentMeta.length > 0);
     const shouldMediateThroughBrain =
-      Boolean(rawText) &&
       !wasBusy &&
       !isSteering &&
-      (isFreshBrainStart || (!attachmentMeta.length));
+      (Boolean(rawText) || attachmentMeta.length > 0);
     if (shouldMediateThroughBrain) {
       if (isFreshBrainStart) {
         state.intakeDraftAnswers = {};
@@ -3635,22 +3663,33 @@ function runPaletteIndex(idx) {
 async function approveCheckpoint(checkpoint, approved, artifactPaths = null, notes = "") {
   if (!state.client || !state.activeSlug) return false;
   try {
-    await state.client.updateCheckpoint(state.activeSlug, {
+    if (approved && checkpoint === "midway_preview") {
+      state.busy = true;
+      state.busyStartedAt = Date.now();
+      state.busyStatus = "Rendering final cut & running Vision QA…";
+      updateBusyUI();
+    }
+    const res = await state.client.updateCheckpoint(state.activeSlug, {
       checkpoint,
       approved,
       artifactPaths,
       notes,
       notifyAgent: true,
     });
+    if (res?.direct) {
+      state.busy = false;
+      updateBusyUI();
+    }
     await refreshActiveDetail();
     await refreshProjects();
     if (approved) {
-      const msg =
-        checkpoint === "brief_approved"
-          ? "Brief approved — production starts now."
-          : checkpoint === "midway_preview"
-          ? "Preview approved — rendering the final cut."
-          : "Checkpoint approved.";
+      const msg = res?.direct
+        ? "Final cut rendered & verified cleanly!"
+        : checkpoint === "brief_approved"
+        ? "Brief approved — production starts now."
+        : checkpoint === "midway_preview"
+        ? "Preview approved — rendering the final cut."
+        : "Checkpoint approved.";
       showToast("good", msg);
     } else {
       state.busy = true;
@@ -3661,6 +3700,8 @@ async function approveCheckpoint(checkpoint, approved, artifactPaths = null, not
     }
     return true;
   } catch (err) {
+    state.busy = false;
+    updateBusyUI();
     const reason = err?.payload?.error || err?.message || "Checkpoint failed.";
     showToast("danger", `Could not save that decision: ${reason}`);
     return false;
@@ -4230,8 +4271,8 @@ function wireEvents() {
       const u = openUrlBtn.dataset.openUrl;
       if (window.coeditDesktop?.openSystemPrivacy) {
         await window.coeditDesktop.openSystemPrivacy(u);
-      } else if (window.coeditDesktop?.copyText) {
-        await window.coeditDesktop.copyText(u);
+      } else {
+        await copyTextWithFeedback(openUrlBtn, u);
         showToast("info", "Copied System Settings URL.");
       }
     }
@@ -4673,28 +4714,42 @@ function wireEvents() {
     if (planExecBtn && state.activeSlug) {
       const planRoute = state.activeProject?.plan?.route || "";
       const isDirectRoute = planRoute === "direct" || planRoute === "guided_direct";
+      const planKind = state.activeProject?.plan?.recipe?.kind || "";
+      const isVideoRecipe = ["html_motion", "reframe", "reframe_caption", "beat_cut"].includes(planKind);
+      const isExpressMode = ($("speedProfileSelect")?.value || state.tooling?.profile?.speedProfile) === "express";
+      const reqQuality = isDirectRoute && isVideoRecipe && !isExpressMode ? "preview" : "final";
       const prevLabel = planExecBtn.innerHTML;
       state.pendingStageFocus = true;
       planExecBtn.disabled = true;
-      planExecBtn.innerHTML = `<span class="spinner"></span> ${isDirectRoute ? "Rendering…" : "Starting…"}`;
+      planExecBtn.innerHTML = `<span class="spinner"></span> ${isDirectRoute ? (reqQuality === "preview" ? "Rendering preview…" : "Rendering…") : "Starting…"}`;
       const driver = $("cliDriverSelect")?.value || "agy";
       const driverCfg = getDriverCliSettings(driver);
       state.busy = true;
       state.busyStartedAt = Date.now();
-      state.busyStatus = isDirectRoute ? "CoEdit is rendering & running QA…" : "Compiling execution packet…";
+      state.busyStatus = isDirectRoute
+        ? reqQuality === "preview"
+          ? "CoEdit is rendering a fast preview…"
+          : "CoEdit is rendering & running QA…"
+        : "Compiling execution packet…";
       updateBusyUI();
       try {
         const res = await state.client.executePacket(state.activeSlug, {
           driver,
           model: driverCfg.model || "",
           effort: driverCfg.effort || "",
+          quality: reqQuality,
         });
         await refreshActiveDetail({ preserveStreaming: false });
         await refreshProjects();
         if (res?.mode === "direct") {
           state.busy = false;
           updateBusyUI();
-          showToast("good", "Built directly by CoEdit (0 CLI agent tokens)!");
+          showToast(
+            "good",
+            reqQuality === "preview"
+              ? "Fast preview ready — review it and approve final render!"
+              : "Built directly by CoEdit (0 CLI agent tokens)!"
+          );
         } else {
           showToast("info", `Packet sent to ${driver}.`);
         }
@@ -5052,7 +5107,13 @@ function registerRealtimeHandlers() {
     const applied = applyProjectSummaryDelta(d?.summary, { deleted: d?.deleted, slug: d?.slug });
     if (!applied) scheduleProjectsRefresh();
     if (d?.slug && d.slug === state.activeSlug && !d.deleted) {
-      scheduleActiveDetailRefresh({ preserveStreaming: true });
+      const finishedPhase = d?.summary?.phase === "delivered" || d?.summary?.phase === "qa_pending";
+      if (finishedPhase && state.busy && !state.streamingText) {
+        state.busy = false;
+        state.busyStartedAt = 0;
+        updateBusyUI();
+      }
+      scheduleActiveDetailRefresh({ preserveStreaming: !finishedPhase });
     }
   });
   client.on("media.ingested", (d) => {

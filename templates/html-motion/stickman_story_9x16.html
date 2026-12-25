@@ -22,27 +22,31 @@
   }
   svg { width: 100%; height: 100%; display: block; }
   .pill {
-    position: absolute; top: 230px; left: 50%; transform: translateX(-50%);
-    padding: 12px 26px; border-radius: 999px;
+    position: absolute; top: 10.5vh; left: 50%; transform: translateX(-50%);
+    padding: 1.1vw 2.4vw; border-radius: 999px;
     background: var(--surface); border: 1.5px solid var(--accent);
-    color: var(--accent); font-size: 24px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--accent); font-size: clamp(11px, 2.2vw, 24px); font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
+    white-space: nowrap;
   }
   .hook-box {
-    position: absolute; top: 315px; left: 70px; right: 70px; text-align: center;
+    position: absolute; top: 15.5vh; left: 6.5vw; right: 6.5vw; text-align: center;
   }
   h1 {
-    font-size: 76px; line-height: 1.04; font-weight: 900; letter-spacing: -0.03em;
+    font-size: clamp(22px, 5.4vw, 62px); line-height: 1.06; font-weight: 900; letter-spacing: -0.03em;
     text-shadow: 0 8px 32px rgba(0,0,0,0.65);
+    overflow-wrap: break-word;
   }
   .cap-word {
-    position: absolute; left: 80px; right: 80px; bottom: 500px; text-align: center;
-    font-size: 56px; font-weight: 900; color: var(--accent);
+    position: absolute; left: 7vw; right: 7vw; bottom: 18vh; text-align: center;
+    font-size: clamp(16px, 3.4vw, 40px); line-height: 1.22; font-weight: 900; color: var(--accent);
     text-shadow: 0 6px 24px rgba(0,0,0,0.85);
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   }
   .cta {
-    position: absolute; bottom: 410px; left: 50%; transform: translateX(-50%);
-    padding: 14px 30px; border-radius: 14px; background: var(--surface);
-    border: 1px solid rgba(255,255,255,0.18); font-size: 26px; font-weight: 700; color: var(--muted);
+    position: absolute; bottom: 11vh; left: 50%; transform: translateX(-50%);
+    padding: 1.1vw 2.6vw; border-radius: 14px; background: var(--surface);
+    border: 1px solid rgba(255,255,255,0.18); font-size: clamp(11px, 2.2vw, 24px); font-weight: 700; color: var(--muted);
+    white-space: nowrap;
   }
 </style>
 </head>

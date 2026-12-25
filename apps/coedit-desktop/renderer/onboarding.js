@@ -42,7 +42,7 @@ const TOUR_STOPS = [
   {
     target: "#rightPanel",
     title: "The Studio panel.",
-    body: "What's connected, what's ready on this machine, what you've allowed, and what QA has checked — always visible.",
+    body: "Live progress, active project files, and running workers stay visible here — and Apps & permissions live in Settings (⌘,).",
     side: "left",
   },
 ];
@@ -435,7 +435,7 @@ export function createOnboarding({ client, callbacks }) {
         <p class="onboarding-sub">CoEdit found every runtime and creative app it knows how to drive.</p>
         <div class="ready-note">
           <span style="color:var(--green-fg);display:inline-flex">${icon("check-circle", 18)}</span>
-          <span>Nothing to add. You can always rescan later from Studio → This machine.</span>
+          <span>Nothing to add. You can always rescan later from Settings → Apps &amp; permissions.</span>
         </div>
         <div class="onboarding-actions">
           <button type="button" class="btn btn-ghost" data-ob="back-scan">Back</button>
@@ -510,7 +510,7 @@ export function createOnboarding({ client, callbacks }) {
       let desc = def.desc;
       if (!available) {
         const needed = def.needsApp ? friendlyAppName(def.needsApp) : "the app";
-        desc = `Install ${needed} first — you can allow it later in Studio.`;
+        desc = `Install ${needed} first — you can allow it later in Settings → Apps & permissions.`;
       }
       return `
       <div class="perm-card${available ? "" : " disabled"}">
@@ -528,7 +528,7 @@ export function createOnboarding({ client, callbacks }) {
 
     body.innerHTML = `
       <h2 class="onboarding-title">Nothing happens without your say-so.</h2>
-      <p class="onboarding-sub">CoEdit can drive apps on this computer. You choose which, and you can change this at any time in Studio → This machine.</p>
+      <p class="onboarding-sub">CoEdit can drive apps on this computer. You choose which, and you can change this at any time in Settings → Apps &amp; permissions.</p>
       <div class="perm-list">
         <div class="perm-card">
           <span class="status-dot green"></span>
@@ -540,7 +540,7 @@ export function createOnboarding({ client, callbacks }) {
         </div>
         ${defsHtml}
       </div>
-      <p class="micro-note">Revocable any time in Studio → This machine.</p>
+      <p class="micro-note">Revocable any time in Settings → Apps &amp; permissions.</p>
       <div class="onboarding-actions">
         <button type="button" class="btn btn-ghost" data-ob="back-fix">Back</button>
         <div class="right">

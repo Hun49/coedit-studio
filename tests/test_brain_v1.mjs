@@ -414,6 +414,8 @@ test("CoEdit Brain regressions: hyphenated duration, zero-input audio, bespoke/m
     const r = await fetch(`${engine.url}${url}`, { headers });
     return { status: r.status, body: await r.json() };
   };
+  let mockRegSrv = null;
+  let engineWithBrain = null;
 
   try {
     // 1. Hyphenated durations + quick adjective + no bogus 'keep' default with 0 inputs + motion routing
@@ -476,7 +478,7 @@ test("CoEdit Brain regressions: hyphenated duration, zero-input audio, bespoke/m
     });
     assert.equal(extractExplicitOverlayTitle(thumbIntake.prompt), "BETA FAST");
 
-    const mockRegSrv = http.createServer(async (req, res) => {
+    mockRegSrv = http.createServer(async (req, res) => {
       let bodyStr = "";
       for await (const c of req) bodyStr += c;
       const reqJson = JSON.parse(bodyStr || "{}");
@@ -504,7 +506,7 @@ test("CoEdit Brain regressions: hyphenated duration, zero-input audio, bespoke/m
     });
     await new Promise((r) => mockRegSrv.listen(0, "127.0.0.1", r));
     await engine.close();
-    const engineWithBrain = await createCoeditEngine({
+    engineWithBrain = await createCoeditEngine({
       coeditRoot: tmp,
       port: 0,
       spawnFn: makeFakeCliSpawn(captured),
@@ -588,6 +590,8 @@ test("CoEdit Brain regressions: hyphenated duration, zero-input audio, bespoke/m
     await engineWithBrain.close();
     await new Promise((r) => mockRegSrv.close(r));
   } finally {
+    try { await engineWithBrain?.close?.(); } catch {}
+    try { await new Promise((r) => mockRegSrv?.close?.(r)); } catch {}
     try { await engine.close(); } catch {}
     rmSync(tmp, { recursive: true, force: true });
   }

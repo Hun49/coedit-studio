@@ -79,23 +79,34 @@ export function matchStarterTemplate({
   if (!list.length) return null;
 
   const hasVideo = (media || []).some((m) => m.kind === "video");
-  const isBespoke = /\b(illustration|clockwork|character|mascot|stickman|roblox|blender|3d|custom svg|bespoke|ai video|veo)\b/i.test(text);
-  if (isBespoke || hasVideo) return null;
+  const isHeavyCustom3d = /\b(illustration|clockwork|character|mascot|blender|3d scene|product shot|turntable|studio mcp|studiomcp|luau|machinima|custom svg|custom logo|custom animation|from scratch|kinetic spring|remotion|launch film|product launch video|screen recording|photoshop|after effects|premiere|bespoke|ai video|veo)\b/i.test(text);
+  if (isHeavyCustom3d || hasVideo) return null;
 
   const aspect = answers?.aspect || "9:16";
+  const wantsStillGraphic = /\b(banner|thumbnail|poster|flyer|social card|promo graphic|youtube art|cover)\b/i.test(text);
   const isBannerLike =
+    wantsStillGraphic ||
     workflowId === "thumbnail_poster" ||
     answers?.lengthSec === 0 ||
-    /\b(banner|thumbnail|poster|flyer|social card|promo graphic|16:9|4:5|1:1)\b/i.test(text);
+    /\b(16:9|4:5|1:1)\b/i.test(text);
 
   let chosen = null;
-  if (isBannerLike) {
+  if (!wantsStillGraphic && (workflowId === "stickman" || /\b(stickman|stick figure|whiteboard animation|doodle)\b/i.test(text))) {
+    chosen = list.find((t) => t.id === "stickman_story_9x16");
+    if (chosen) {
+      const wantPaper = /\b(paper|whiteboard|doodle|sketch|minimal)\b/i.test(text) || answers?.mood === "funny" || answers?.mood === "clean";
+      const presetId = wantPaper ? "stickman-paper" : chosen.defaultPreset;
+      const theme = resolveMotionTheme(presets, presetId, answers?.mood);
+      return { template: chosen, presetId: theme.id, theme };
+    }
+  } else if (!wantsStillGraphic && (workflowId === "roblox" || /\b(roblox|r6|r15|obby)\b/i.test(text))) {
+    chosen = list.find((t) => t.id === "roblox_story_9x16");
+  } else if (isBannerLike) {
     chosen =
       /\b(youtube|banner|16:9)\b/i.test(text) || aspect === "16:9"
         ? list.find((t) => t.id === "youtube_banner_16x9")
         : list.find((t) => t.id === "promo_card_square_portrait");
   } else if (
-    workflowId === "motion_launch" ||
     /\b(launch card|title card|promo card|stat|metric|chapter|checklist|listicle|takeaway|reel card|motion card|ad card)\b/i.test(text)
   ) {
     if (/\b(chapter|takeaway|steps?|tips?|reasons?|checklist)\b/i.test(text)) {

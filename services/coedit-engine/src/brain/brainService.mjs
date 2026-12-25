@@ -100,7 +100,7 @@ export function extractExplicitOverlayTitle(prompt = "") {
   const quoted = /["“”']([^"“”']{2,48})["“”']/.exec(raw);
   if (quoted && quoted[1].trim()) return quoted[1].trim();
   const explicitCue =
-    /\b(?:with|add|showing|saying|titled?)\s+(?:a\s+)?(?:(?:bold|white|black|punchy|big|large|clean|minimal|top|bottom|centered|main|custom|title|headline|text|caption)\s+){0,5}(?:title(?:\s+text)?|headline|text|caption|tagline)\s*(?:saying|reading|:)?\s*([A-Za-z0-9][A-Z0-9a-z\s!&'+\-]{1,42}?)(?=(?:\s*(?:,|and\s+polish|and\s+export|for\s+(?:reels|tiktok|shorts|youtube)|inside|on\s+|$)))/i.exec(
+    /\b(?:with|add|showing|saying|titled?)\s+(?:a\s+)?(?:(?:bold|white|black|punchy|big|large|clean|minimal|top|bottom|centered|main|custom|title|headline|text|caption)\s+){0,5}(?:title(?:\s+text)?|headline|text|caption|tagline)\s*(?:saying|reading|:)?\s*(?!on\s+(?:a|the)\b|in\s+(?:a|the)\b|at\s+(?:a|the)\b|with\s+(?:a|the)\b|for\s+(?:a|the)\b|and\s+)([A-Za-z0-9][A-Z0-9a-z\s!&'+\-]{1,42}?)(?=(?:\s*(?:,|and\s+(?:polish|run|export|verify)|for\s+(?:reels|tiktok|shorts|youtube)|inside|on\s+|$)))/i.exec(
       raw
     );
   if (explicitCue && explicitCue[1].trim()) {
@@ -113,12 +113,69 @@ export function extractExplicitOverlayTitle(prompt = "") {
   return "";
 }
 
+function resolveCatalogTemplateHit({
+  templateId = "",
+  prompt = "",
+  workflowId = "",
+  answers = {},
+  media = [],
+  catalog = { templates: [] },
+  presets = {},
+} = {}) {
+  const rawId = String(templateId || "").trim();
+  const list = catalog?.templates || [];
+  let explicitTpl = rawId ? list.find((t) => t.id === rawId) : null;
+  if (!explicitTpl && rawId) {
+    const lowId = rawId.toLowerCase();
+    explicitTpl =
+      list.find((t) => String(t.label || "").toLowerCase() === lowId) ||
+      (/\byoutube\b.*\b(thumb|thumbnail|banner)\b|\b16[:x]9\b.*\b(thumb|banner)\b/.test(lowId)
+        ? list.find((t) => t.id === "youtube_banner_16x9")
+        : /\bstickman\b/.test(lowId)
+        ? list.find((t) => t.id === "stickman_story_9x16")
+        : /\broblox\b/.test(lowId)
+        ? list.find((t) => t.id === "roblox_story_9x16")
+        : /\b(chapter|reel)\b/.test(lowId)
+        ? list.find((t) => t.id === "chapter_reel_9x16")
+        : /\b(stat|metric)\b/.test(lowId)
+        ? list.find((t) => t.id === "stat_callout_9x16")
+        : null);
+  }
+  if (explicitTpl) {
+    const wantsStill = /\b(banner|thumbnail|poster|flyer|social card|promo graphic|youtube art|cover)\b/i.test(prompt);
+    const wantsStickman = /\b(stickman|stick figure|whiteboard animation|doodle)\b/i.test(prompt);
+    const wantsRoblox = /\b(roblox|obby|r6|r15)\b/i.test(prompt);
+    const wantsVideo = /\b(9:16|short|shorts|reel|reels|tiktok|video|animation|story|trailer)\b/i.test(prompt);
+    const domainMismatch =
+      (wantsStickman && !wantsStill && explicitTpl.id !== "stickman_story_9x16") ||
+      (wantsRoblox && !wantsStill && explicitTpl.id !== "roblox_story_9x16") ||
+      (wantsVideo && !wantsStill && explicitTpl.kind === "html_banner");
+    if (!domainMismatch) {
+      return {
+        template: explicitTpl,
+        presetId: resolveMotionTheme(presets, explicitTpl.defaultPreset, answers?.mood).id,
+      };
+    }
+  }
+  return matchStarterTemplate({ prompt, workflowId, answers, media, catalog, presets });
+}
+
+function sanitizeGeneratedText(candidate, fallback, userGoal = "") {
+  const clean = String(candidate || "").trim();
+  if (!clean) return fallback;
+  const promptHasNonAscii = /[^\x00-\x7F]/.test(String(userGoal || ""));
+  if (!promptHasNonAscii && /[\u3000-\u9FFF\u0400-\u04FF\uAC00-\uD7AF]/.test(clean)) {
+    return fallback;
+  }
+  return clean;
+}
+
 function extractThumbHeadline(prompt = "") {
   const explicit = extractExplicitOverlayTitle(prompt);
   if (explicit) return truncateWords(explicit, 40).toUpperCase();
   const clean = String(prompt || "").trim();
   const stripped = clean
-    .replace(/^(please\s+)?(create|make|design|build|generate)\s+(a|an|me\s+a|me\s+an)?\s*/i, "")
+    .replace(/^(?:please\s+)?(?:create|make|design|build|generate)\s+(?:(?:me\s+)?an|(?:me\s+)?a)?\s*/i, "")
     .replace(/\b\d{1,2}:\d{1,2}\b/g, " ")
     .replace(/\b(hype|cinematic|dark|clean|cool|awesome|epic|funny|viral|minimal|bold|modern|sleek|luxury|editorial|white|black)\b/gi, " ")
     .replace(/\b(youtube\s+channel\s+banner|youtube\s+thumbnail|yt\s+thumb|channel\s+banner|thumbnail|poster|banner|cover|text|headline|title|with|saying|vertical|horizontal)\b/gi, " ")
@@ -140,20 +197,15 @@ export function hydrateTemplateRecipe({
 } = {}) {
   const presets = loadPresetCatalog({ coeditRoot, bundleRoot });
   const catalog = loadTemplateCatalog({ coeditRoot, bundleRoot });
-  const explicitTpl = templateId ? catalog.templates.find((t) => t.id === templateId) : null;
-  const hit = explicitTpl
-    ? {
-        template: explicitTpl,
-        presetId: resolveMotionTheme(presets, presetId || explicitTpl.defaultPreset, answers?.mood).id,
-      }
-    : matchStarterTemplate({
-        prompt,
-        workflowId,
-        answers,
-        media,
-        catalog,
-        presets,
-      });
+  const hit = resolveCatalogTemplateHit({
+    templateId,
+    prompt,
+    workflowId,
+    answers,
+    media,
+    catalog,
+    presets,
+  });
   if (!hit) return { recipe: null, templateMeta: null };
   const tpl = hit.template;
   const resolvedPreset = resolveMotionTheme(presets, presetId || hit.presetId || tpl.defaultPreset, answers?.mood).id;
@@ -191,19 +243,20 @@ function buildPlanScaffold(
   const isStill = lengthSec === 0 || intake?.workflowId === "thumbnail_poster" || intake?.workflowId === "image_thumbnail";
   const slug = intake?.slug || "project";
   const route = intake?.routeHint || (isStill ? "guided_direct" : "cli_agent");
-  const hydrated =
-    !intake?.recipe && templateId
-      ? hydrateTemplateRecipe({
-          prompt,
-          workflowId: intake?.workflowId,
-          templateId,
-          presetId,
-          answers,
-          media: intake?.media || [],
-          coeditRoot,
-          bundleRoot,
-        })
-      : { recipe: intake?.recipe || null, templateMeta: currentPlan?.templateMeta || null };
+  const hydrated = !intake?.recipe
+    ? hydrateTemplateRecipe({
+        prompt,
+        workflowId: intake?.workflowId,
+        templateId,
+        presetId,
+        answers,
+        media: intake?.media || [],
+        coeditRoot,
+        bundleRoot,
+      })
+    : { recipe: intake.recipe, templateMeta: currentPlan?.templateMeta || null };
+
+  const effectiveRoute = hydrated.recipe && route === "cli_agent" ? "guided_direct" : route;
 
   const baseRecipe = hydrated.recipe;
   const recipe =
@@ -226,7 +279,7 @@ function buildPlanScaffold(
     summary: instruction ? `${currentPlan?.summary || prompt} (${String(instruction).trim()})` : prompt,
     script: Array.isArray(currentPlan?.script) ? [...currentPlan.script] : [],
     steps: defaultSteps,
-    route,
+    route: effectiveRoute,
     workflowId: intake?.workflowId || "other",
     recipe,
     templateMeta: hydrated.templateMeta,
@@ -235,10 +288,29 @@ function buildPlanScaffold(
   };
 }
 
-function sanitizeToolCalls(rawCalls, schema, slug = "") {
+const BLOCKED_PLAN_TOOLS = new Set([
+  "record_user_consent",
+  "install_official_bridge",
+  "request_capability_install",
+  "scaffold_and_register_mcp",
+  "reset_project_for_revision",
+  "acquire_ui_lock",
+  "release_ui_lock",
+  "run_ui_macro",
+  "click_element",
+  "type_text",
+  "send_hotkey",
+  "open_file_in_app",
+]);
+
+function sanitizeToolCalls(rawCalls, schema, slug = "", { coeditRoot = "", workflowId = "", userGoal = "", hasExecutableRecipe = false } = {}) {
   if (!Array.isArray(rawCalls)) return [];
   const validTools = new Set(schema?.tools || []);
   const sigs = schema?.tool_signatures || {};
+  const wantCapcut = workflowId === "capcut_app" || /\bcapcut\b/i.test(userGoal);
+  const wantBlender = workflowId === "three_d" || /\bblender\b/i.test(userGoal);
+  const wantAdobe = workflowId === "adobe_app" || /\b(photoshop|after effects|premiere|illustrator)\b/i.test(userGoal);
+  const wantResolve = workflowId === "resolve_app" || /\b(davinci|resolve)\b/i.test(userGoal);
   const pathKeys = new Set([
     "output_path",
     "output_png",
@@ -258,7 +330,12 @@ function sanitizeToolCalls(rawCalls, schema, slug = "") {
   for (const call of rawCalls.slice(0, 5)) {
     if (!call || typeof call !== "object") continue;
     const name = String(call.name || "").trim();
-    if (!name || (validTools.size && !validTools.has(name))) continue;
+    if (!name || BLOCKED_PLAN_TOOLS.has(name) || (validTools.size && !validTools.has(name))) continue;
+    if (!wantCapcut && /(?:capcut|create_or_update_draft)/.test(name)) continue;
+    if (!wantBlender && /blender|stage_and_render|stage_product|animate_camera/.test(name)) continue;
+    if (!wantAdobe && /photoshop|after_effects|illustrator|extendscript|adobe/.test(name)) continue;
+    if (!wantResolve && /resolve|import_and_build_timeline/.test(name)) continue;
+
     const rawArgs = call.args && typeof call.args === "object" && !Array.isArray(call.args) ? call.args : {};
     const allowed = Array.isArray(sigs[name]) ? new Set(sigs[name]) : null;
     const cleanArgs = {};
@@ -280,15 +357,52 @@ function sanitizeToolCalls(rawCalls, schema, slug = "") {
         cleanArgs[k] = v;
       }
     }
-    if (!unsafePath) out.push({ name, args: cleanArgs });
+    if (unsafePath) continue;
+
+    if (name === "render_html_motion_frames") {
+      const hp = String(cleanArgs.html_path || "");
+      const htmlExists = Boolean(hp && coeditRoot && existsSync(path.join(coeditRoot, hp)));
+      if (hasExecutableRecipe || !htmlExists) continue;
+    }
+    if (name === "inspect_image_metrics" && /\.(?:mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a)$/i.test(String(cleanArgs.image_path || ""))) {
+      continue;
+    }
+    if (name === "inspect_video_qc" && /\.(?:html|htm|png|jpg|jpeg|webp)$/i.test(String(cleanArgs.video_path || ""))) {
+      continue;
+    }
+    if (name === "trim_concat_and_reframe" && Array.isArray(cleanArgs.clips)) {
+      cleanArgs.clips = cleanArgs.clips.map((c) => {
+        if (!c || typeof c !== "object") return c;
+        const nextC = { ...c };
+        if (nextC.start !== undefined && nextC.start_sec === undefined) {
+          nextC.start_sec = Math.max(0, Number(nextC.start) || 0);
+          delete nextC.start;
+        }
+        if (nextC.end !== undefined && nextC.duration_sec === undefined) {
+          const st = Number(nextC.start_sec || 0);
+          const en = Number(nextC.end);
+          if (Number.isFinite(en) && en > st) nextC.duration_sec = +(en - st).toFixed(3);
+          delete nextC.end;
+        }
+        return nextC;
+      });
+    }
+    out.push({ name, args: cleanArgs });
   }
   return out;
 }
 
-function normalizeBrainPlan(parsed, fallbackPlan, brainSource, schema = null, slug = "") {
+function normalizeBrainPlan(parsed, fallbackPlan, brainSource, schema = null, slug = "", { coeditRoot = "", bundleRoot = MODULE_ROOT } = {}) {
   if (!parsed || typeof parsed !== "object") return null;
+  const userGoal = String(fallbackPlan?.summary || fallbackPlan?.title || "");
+  const presets = loadPresetCatalog({ coeditRoot, bundleRoot });
+  const catalog = loadTemplateCatalog({ coeditRoot, bundleRoot });
   const cleanScript = Array.isArray(parsed.script)
-    ? parsed.script.map((x) => (typeof x === "string" ? x.trim() : String(x?.text || x?.title || "").trim())).filter(Boolean).slice(0, 12)
+    ? parsed.script
+        .map((x) => (typeof x === "string" ? x.trim() : String(x?.text || x?.title || "").trim()))
+        .map((x) => sanitizeGeneratedText(x, "", userGoal))
+        .filter(Boolean)
+        .slice(0, 12)
     : fallbackPlan.script;
   const cleanSteps = Array.isArray(parsed.steps)
     ? parsed.steps
@@ -297,25 +411,121 @@ function normalizeBrainPlan(parsed, fallbackPlan, brainSource, schema = null, sl
             ? { id: `step_${idx + 1}`, title: s.trim(), status: "pending" }
             : { id: String(s?.id || `step_${idx + 1}`), title: String(s?.title || "").trim(), status: "pending" }
         )
-        .filter((s) => s.title)
+        .filter((s) => s.title && sanitizeGeneratedText(s.title, "", userGoal))
         .slice(0, 8)
     : fallbackPlan.steps;
-  const allowedRoute = ["direct", "guided_direct", "cli_agent"].includes(parsed.route)
+
+  let mergedRecipe = fallbackPlan.recipe || null;
+  if (parsed.recipe && typeof parsed.recipe === "object" && !Array.isArray(parsed.recipe)) {
+    const allowedKinds = new Set(["html_motion", "html_banner", "thumbnail", "reframe", "reframe_caption", "beat_cut"]);
+    const baseKind = fallbackPlan.recipe?.kind;
+    const lockKind = baseKind && ["html_motion", "html_banner", "reframe", "reframe_caption", "beat_cut"].includes(baseKind);
+    const nextKind = !lockKind && allowedKinds.has(parsed.recipe.kind) ? parsed.recipe.kind : baseKind || parsed.recipe.kind;
+
+    let resolvedTplId = fallbackPlan.recipe?.templateId || "";
+    if (parsed.recipe.templateId) {
+      const hit = resolveCatalogTemplateHit({
+        templateId: parsed.recipe.templateId,
+        prompt: userGoal,
+        workflowId: fallbackPlan.workflowId,
+        catalog,
+        presets,
+      });
+      if (hit?.template?.id && (!lockKind || hit.template.kind === baseKind)) {
+        resolvedTplId = hit.template.id;
+      }
+    }
+    const candidatePreset = String(parsed.recipe.presetId || "").trim();
+    const isSpecialtyPreset = ["stickman-neon-3d", "stickman-paper", "roblox-blockbuster"].includes(fallbackPlan.recipe?.presetId || "");
+    const userRequestedTheme = candidatePreset && new RegExp(candidatePreset.replace(/[-_]/g, "[-\\s_]*"), "i").test(userGoal);
+    const resolvedPresetId =
+      candidatePreset && presets?.motion_themes?.[candidatePreset] && (!isSpecialtyPreset || userRequestedTheme)
+        ? candidatePreset
+        : fallbackPlan.recipe?.presetId || parsed.recipe.presetId || "";
+
+    const baseSlots = fallbackPlan.recipe?.slots && typeof fallbackPlan.recipe.slots === "object" ? fallbackPlan.recipe.slots : {};
+    const parsedSlots = parsed.recipe.slots && typeof parsed.recipe.slots === "object" ? parsed.recipe.slots : {};
+    const cleanSlots = { ...baseSlots };
+    const goalTokens = new Set((userGoal.toLowerCase().match(/[a-z0-9]{3,}/g) || []));
+    const hasExplicitUserCopy = Boolean(extractExplicitOverlayTitle(userGoal));
+    const hasWordOverlap = (text) => {
+      const toks = String(text || "").toLowerCase().match(/[a-z0-9]{3,}/g) || [];
+      return toks.some((t) => goalTokens.has(t));
+    };
+    for (const [sk, sv] of Object.entries(parsedSlots)) {
+      if (typeof sv !== "string") continue;
+      const trimmed = sv.trim();
+      if (!trimmed) continue;
+      if (/^(?:captions_only|beat_sync|voiceover|keep|none|tiktok|youtube|shorts|reels|guided|express|clean|dark|hype|cinematic|funny|kinetic-dark|warm-gold|clean-editorial|neon-launch|stickman-paper|stickman-neon-3d|roblox-blockbuster)$/i.test(trimmed)) continue;
+      if (/\b(?:animation tutorial|podcast episode|indie app milestone|lorem ipsum|captions needed|needs captions|quick edit|video edit|sticky v2|sticker v2|30-day transformation|5 mistakes|viral secret|secret lucky)\b/i.test(trimmed)) continue;
+      const sanitized = sanitizeGeneratedText(trimmed, "", userGoal);
+      if (!sanitized) continue;
+      if ((sk === "headline" || sk === "subheadline") && baseSlots[sk] && /youtube thumbnail/i.test(userGoal) && sk === "headline") {
+        continue;
+      }
+      if (
+        brainSource === "local_llm" &&
+        (sk === "headline" || sk === "subheadline") &&
+        baseSlots[sk] &&
+        !hasExplicitUserCopy &&
+        !hasWordOverlap(sanitized)
+      ) {
+        continue;
+      }
+      cleanSlots[sk] = sanitized.slice(0, 80);
+    }
+
+    const baseAspect = fallbackPlan.recipe?.aspect || "";
+    const parsedAspect = ["9:16", "16:9", "1:1", "4:5"].includes(parsed.recipe.aspect) ? parsed.recipe.aspect : "";
+    mergedRecipe = {
+      ...(fallbackPlan.recipe || {}),
+      ...(nextKind ? { kind: nextKind } : {}),
+      ...(resolvedTplId ? { templateId: resolvedTplId } : {}),
+      ...(resolvedPresetId ? { presetId: resolvedPresetId } : {}),
+      ...(baseAspect ? { aspect: baseAspect } : parsedAspect ? { aspect: parsedAspect } : {}),
+      ...(Object.keys(cleanSlots).length ? { slots: cleanSlots } : {}),
+    };
+  }
+
+  const hasExecutableRecipe = Boolean(
+    mergedRecipe && ["html_motion", "html_banner", "reframe", "reframe_caption"].includes(mergedRecipe.kind)
+  );
+  const toolCalls = sanitizeToolCalls(parsed.tool_calls, schema, slug, {
+    coeditRoot,
+    workflowId: fallbackPlan.workflowId,
+    userGoal,
+    hasExecutableRecipe,
+  });
+  const rawRoute = ["direct", "guided_direct", "cli_agent"].includes(parsed.route)
     ? parsed.route
     : fallbackPlan.route;
-  const toolCalls = sanitizeToolCalls(parsed.tool_calls, schema, slug);
+  const externalAppWf = ["three_d", "blender", "capcut_app", "adobe_app", "resolve_app"].includes(fallbackPlan.workflowId);
+  const allowedRoute =
+    rawRoute === "cli_agent" && !externalAppWf && hasExecutableRecipe
+      ? (fallbackPlan.route === "direct" ? "direct" : "guided_direct")
+      : rawRoute === "cli_agent" && !toolCalls.length && fallbackPlan.recipe?.templateId &&
+        ["html_motion", "html_banner"].includes(fallbackPlan.recipe?.kind)
+      ? "guided_direct"
+      : rawRoute;
 
   return {
     ...fallbackPlan,
-    reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning.trim().slice(0, 240) : fallbackPlan.reasoning || "",
-    title: String(parsed.title || fallbackPlan.title).trim().slice(0, 80),
-    hook: String(parsed.hook || fallbackPlan.hook).trim().slice(0, 240),
-    summary: String(parsed.summary || fallbackPlan.summary).trim().slice(0, 500),
+    reasoning: sanitizeGeneratedText(typeof parsed.reasoning === "string" ? parsed.reasoning.trim().slice(0, 240) : "", fallbackPlan.reasoning || "", userGoal),
+    title: sanitizeGeneratedText(String(parsed.title || "").trim().slice(0, 80), fallbackPlan.title, userGoal) || fallbackPlan.title,
+    hook: sanitizeGeneratedText(String(parsed.hook || "").trim().slice(0, 240), fallbackPlan.hook, userGoal),
+    summary: sanitizeGeneratedText(String(parsed.summary || "").trim().slice(0, 500), fallbackPlan.summary, userGoal) || fallbackPlan.summary,
     script: cleanScript.length ? cleanScript : fallbackPlan.script,
     steps: cleanSteps.length ? cleanSteps : fallbackPlan.steps,
     route: allowedRoute,
-    recipe: parsed.recipe && typeof parsed.recipe === "object" ? { ...(fallbackPlan.recipe || {}), ...parsed.recipe } : fallbackPlan.recipe,
-    toolCalls: toolCalls.length ? toolCalls : fallbackPlan.toolCalls || [],
+    recipe: mergedRecipe,
+    toolCalls:
+      mergedRecipe?.kind === "html_motion"
+        ? []
+        : toolCalls.length
+        ? toolCalls
+        : hasExecutableRecipe
+        ? []
+        : fallbackPlan.toolCalls || [],
     brainSource,
     updatedAtMs: Date.now(),
   };
@@ -592,7 +802,7 @@ export async function planWithBrain({
     try {
       const rawOut = await cliPlannerFn(buildPlanPayload(intake, { instruction, currentPlan }));
       const parsed = typeof rawOut === "string" ? extractJsonObject(rawOut) : rawOut;
-      const normalized = normalizeBrainPlan(parsed, scaffold, "cli_planner", schema, intake?.slug || "");
+      const normalized = normalizeBrainPlan(parsed, scaffold, "cli_planner", schema, intake?.slug || "", { coeditRoot, bundleRoot });
       if (normalized) {
         return { ok: true, ...normalized, brainNote: "Planned via a single one-shot CLI turn." };
       }
@@ -629,7 +839,7 @@ export async function planWithBrain({
   });
 
   if (inf.ok && inf.data) {
-    const normalized = normalizeBrainPlan(inf.data, scaffold, inf.source, schema, intake?.slug || "");
+    const normalized = normalizeBrainPlan(inf.data, scaffold, inf.source, schema, intake?.slug || "", { coeditRoot, bundleRoot });
     if (normalized) {
       const label =
         inf.source === "local_llm"
@@ -875,7 +1085,7 @@ function defaultClarifyCardForPrompt(msg = "", workflow = "other") {
 const CONVERSE_CLASSIFY_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["mode", "needs_agent"],
+  required: ["mode"],
   properties: {
     mode: { type: "string", enum: ["chat", "consult_agent", "creative"] },
     needs_agent: { type: "boolean" },
@@ -988,6 +1198,15 @@ export function extractPreferencePatch(text = "", { bundleRoot = MODULE_ROOT, co
   if (/\bwarm[\s_-]*gold\b|\bgold(?:en)?\b/.test(low)) {
     patch.presetId = "warm-gold";
     patch.mood = "warm-gold";
+  } else if (/\broblox[\s_-]*blockbuster\b/.test(low)) {
+    patch.presetId = "roblox-blockbuster";
+    patch.mood = "roblox-blockbuster";
+  } else if (/\bstickman[\s_-]*paper\b|\b(?:whiteboard|paper|sketch)\b.*\bstick(?:man| figure)\b|\bstick(?:man| figure)\b.*\b(?:whiteboard|paper|sketch)\b/.test(low)) {
+    patch.presetId = "stickman-paper";
+    patch.mood = "stickman-paper";
+  } else if (/\bstickman[\s_-]*neon[\s_-]*3d\b|\b3d\b.*\bstick(?:man| figure)\b/.test(low)) {
+    patch.presetId = "stickman-neon-3d";
+    patch.mood = "stickman-neon-3d";
   } else if (/\bkinetic[\s_-]*dark\b|\bdark\b|\bmoody\b|\bcinematic dark\b/.test(low)) {
     patch.presetId = "kinetic-dark";
     patch.mood = "kinetic-dark";
@@ -1005,10 +1224,14 @@ export function extractPreferencePatch(text = "", { bundleRoot = MODULE_ROOT, co
     patch.captionsKeep = true;
   }
 
-  if (/\b(strip\s*(?:sound|audio)|no\s*sound|mute\s*(?:clip|audio)|remove\s*(?:original\s*)?audio|music\s*only|beat[\s_-]*sync)\b/.test(low)) {
+  if (/\b(strip\s*(?:sound|audio)|no\s*sound|nosound|mute\s*(?:clip|audio)|remove\s*(?:original\s*)?audio)\b/.test(low)) {
+    patch.audioMode = "beat_sync";
+    patch.stripAudio = true;
+  } else if (/\b(music\s*only|beat[\s_-]*sync)\b/.test(low)) {
     patch.audioMode = "beat_sync";
   } else if (/\b(keep\s*(?:original\s*)?(?:clip\s*)?(?:audio|sound|voice|dialogue)|original\s*(?:audio|sound))\b/.test(low)) {
     patch.audioMode = "keep";
+    patch.stripAudio = false;
   } else if (/\b(voiceover|narration|tts)\b/.test(low)) {
     patch.audioMode = "voiceover";
   }
@@ -1041,6 +1264,12 @@ function pickBankCategoriesForTurn(cleanMsg, { prefPatch = {}, mediaManifest = n
   }
   if (/\b(template|preset|style|vibe|mood|theme|look)\b/i.test(low)) {
     cats.push("suggest_style_templates");
+  }
+  if (/\b(roblox|obby|r6|r15|studiomcp)\b/i.test(low)) {
+    cats.push("suggest_roblox_story");
+  }
+  if (/\b(stickman|stick\s*figure|whiteboard|doodle)\b/i.test(low)) {
+    cats.push("suggest_stickman_3d");
   }
   if (Array.isArray(mediaManifest?.items) && mediaManifest.items.length > 0) {
     cats.push("clip_ingested_summary");
@@ -1086,48 +1315,49 @@ export async function converseWithBrain({
     ? `\nRecent chat context:\n${history.slice(-4).map((m) => `${m.role === "assistant" ? "CoEdit" : "User"}: ${m.content}`).join("\n")}`
     : "";
 
-  // Explicit structured card choices or newly uploaded attachments always go directly to creative routing
+  // Empty prompt with new file attachments -> warmly summarize what CoEdit just ingested in chat
   let cls = { ok: false, mode: "creative", needs_agent: false, source: "direct" };
-  if (!hasAttachments && !hasSelections) {
+  let preRouted = null;
+  if (hasAttachments && !cleanMsg) {
+    cls = { ok: true, mode: "chat", needs_agent: false, source: "ingest_chat" };
+  } else if (!hasAttachments && !hasSelections) {
     const shortFollowup = cleanMsg.split(/\s+/).length <= 4 && !isTrivialGreeting(cleanMsg);
     const clsContext = shortFollowup && stateCardBefore?.goal ? `Context goal: ${stateCardBefore.goal}\n` : "";
     const clsMessages = [
       {
         role: "system",
-        content: `<task:converse_classify>\nRoute the latest user message cleanly:\n- chat (needs_agent=false): greetings, casual exploring, asking frame ratio/vibes/templates/styles/tips, OR shifting preferences mid-chat ("actually switch to warm gold", "remove captions") while exploring.\n- consult_agent (needs_agent=true): debugging errors, inspecting workspace code/files/logs, OR deep technical/design architecture questions explicitly needing the coding/CLI agent.\n- creative (needs_agent=false): confirmed request to create, build, render, design, edit, or export a video, image, 3D shot, or app action.`,
+        content: `<task:converse_classify>\nClassify the user message into chat, consult_agent, or creative.\n- creative: ANY request to create, build, make, design, generate, render, trim, edit, caption, or stage a video, short, reel, thumbnail, poster, clip, stickman, roblox, or 3D scene.\n- consult_agent: inspecting source code files, logs, crashes, git, or debugging engineering errors.\n- chat: greetings, asking what format/aspect ratio/templates/styles exist, or changing style preferences mid-chat.`,
       },
       { role: "user", content: "hey" },
-      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
-      { role: "user", content: "what can you help me make?" },
-      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
+      { role: "assistant", content: "{\"mode\":\"chat\"}" },
+      { role: "user", content: "what styles or templates do we have for stickman?" },
+      { role: "assistant", content: "{\"mode\":\"chat\"}" },
       { role: "user", content: "what aspect ratio should i use for tiktok?" },
-      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
-      { role: "user", content: "what styles or templates do we have?" },
-      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
-      { role: "user", content: "actually switch vibe to warm gold and remove captions for now" },
-      { role: "assistant", content: "{\"mode\":\"chat\",\"needs_agent\":false}" },
-      { role: "user", content: "how should we pace animated callouts and beat cuts for our launch story?" },
-      { role: "assistant", content: "{\"mode\":\"consult_agent\",\"needs_agent\":true}" },
+      { role: "assistant", content: "{\"mode\":\"chat\"}" },
+      { role: "user", content: "actually switch vibe to warm gold and remove captions" },
+      { role: "assistant", content: "{\"mode\":\"chat\"}" },
       { role: "user", content: "check why services/coedit-engine/src/server.mjs returns 403 on OPTIONS" },
-      { role: "assistant", content: "{\"mode\":\"consult_agent\",\"needs_agent\":true}" },
-      { role: "user", content: "can you inspect package.json and tell me why Electron build failed?" },
-      { role: "assistant", content: "{\"mode\":\"consult_agent\",\"needs_agent\":true}" },
-      { role: "user", content: "make something cool" },
-      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
-      { role: "user", content: "create a 15s hype 9:16 tiktok edit for my gym clip" },
-      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
-      { role: "user", content: "let's build a 9:16 launch reel now" },
-      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
-      { role: "user", content: "Design a dark 16:9 YouTube thumbnail with text BRAIN 2" },
-      { role: "assistant", content: "{\"mode\":\"creative\",\"needs_agent\":false}" },
-      { role: "user", content: `${clsContext}Latest user message: ${cleanMsg}` },
+      { role: "assistant", content: "{\"mode\":\"consult_agent\"}" },
+      { role: "user", content: "inspect my logs to see why export failed" },
+      { role: "assistant", content: "{\"mode\":\"consult_agent\"}" },
+      { role: "user", content: "Create an 8-beat viral 3D stickman story 9:16 Short with bold captions" },
+      { role: "assistant", content: "{\"mode\":\"creative\"}" },
+      { role: "user", content: "Create an 8-beat viral Roblox R6 story 9:16 Short with Studio staging" },
+      { role: "assistant", content: "{\"mode\":\"creative\"}" },
+      { role: "user", content: "Design a clean dark 16:9 YouTube thumbnail with text UX CHECK" },
+      { role: "assistant", content: "{\"mode\":\"creative\"}" },
+      { role: "user", content: "Trim this clip to 1s 9:16 vertical for TikTok keep audio" },
+      { role: "assistant", content: "{\"mode\":\"creative\"}" },
+      { role: "user", content: "Stage a 3D product shot in Blender with moody rim lighting" },
+      { role: "assistant", content: "{\"mode\":\"creative\"}" },
+      { role: "user", content: clsContext ? `${clsContext}${cleanMsg}` : cleanMsg },
     ];
     const inf = await runBrainJsonInference({
       coeditRoot,
       task: "converse_classify",
       messages: clsMessages,
       jsonSchema: CONVERSE_CLASSIFY_SCHEMA,
-      maxTokens: 48,
+      maxTokens: 24,
       brainMode: brainConfig.brainMode || "auto",
       brainModel: brainConfig.brainModel || DEFAULT_GEMINI_MODEL,
       localLlmModel: brainConfig.localLlmModel || "",
@@ -1157,8 +1387,39 @@ export async function converseWithBrain({
         },
       };
     }
-    if (inf.data && ["chat", "consult_agent", "creative"].includes(inf.data.mode) && typeof inf.data.needs_agent === "boolean") {
-      cls = { ok: true, mode: inf.data.mode, needs_agent: Boolean(inf.data.needs_agent), source: inf.source };
+    if (inf.data && ["chat", "consult_agent", "creative"].includes(inf.data.mode)) {
+      const needsAgent =
+        typeof inf.data.needs_agent === "boolean" ? Boolean(inf.data.needs_agent) : inf.data.mode === "consult_agent";
+      cls = { ok: true, mode: inf.data.mode, needs_agent: needsAgent, source: inf.source };
+    }
+  }
+
+  // Disambiguate false-positive consult_agent on non-question creative requests using fine-tuned <task:route>
+  const looksLikeCodeOrQuestion =
+    cleanMsg.endsWith("?") ||
+    /\b(?:log|logs|stack|traceback|stderr|console|error|crash|bug|git|package\.json|server\.mjs|audit|inspect)\b|\.[a-z]{1,4}\b/i.test(cleanMsg);
+  if ((cls.needs_agent || cls.mode === "consult_agent") && !looksLikeCodeOrQuestion) {
+    const combinedProbeGoal = combineRecentCreativeGoal(detail, cleanMsg);
+    const routeCheck = await mediateUserTurn({
+      coeditRoot,
+      bundleRoot,
+      slug,
+      userMsg: combinedProbeGoal,
+      detail,
+      allowCards,
+      brainConfig,
+      localLlm,
+      fetchFn,
+      env,
+    });
+    if (
+      routeCheck?.decision &&
+      ["dispatch_agent", "run_preset_recipe"].includes(routeCheck.decision.action) &&
+      routeCheck.decision.workflow &&
+      routeCheck.decision.workflow !== "other"
+    ) {
+      cls = { ok: true, mode: "creative", needs_agent: false, source: routeCheck.source };
+      preRouted = { kind: "creative", ...routeCheck, combinedGoal: combinedProbeGoal };
     }
   }
 
@@ -1245,6 +1506,11 @@ export async function converseWithBrain({
     ]
       .filter(Boolean)
       .join("\n");
+    const chatUserTurn =
+      cleanMsg ||
+      (hasAttachments
+        ? `I just attached ${attachments.map((a) => a.name).filter(Boolean).join(", ") || "media clips"}.`
+        : "hey");
     const chatMsgs = [
       { role: "system", content: chatSys },
       { role: "user", content: "hey" },
@@ -1254,7 +1520,7 @@ export async function converseWithBrain({
       { role: "user", content: "actually switch vibe to warm gold and remove captions for now" },
       { role: "assistant", content: "Got it — switched to Warm Gold with captions off. Want to adjust anything else before we map out a plan?" },
       ...history.slice(-4),
-      { role: "user", content: cleanMsg },
+      { role: "user", content: chatUserTurn },
     ];
     const textInf = await runBrainTextInference({
       coeditRoot,
@@ -1284,6 +1550,8 @@ export async function converseWithBrain({
       const leakedToolOrTrainingArtifact =
         /\b(?:inspect|render|create|extract|transcribe|apply|auto|trim|mix|stage|import|acquire|release|update|reset|check|probe|generate|start|wait)_[a-z0-9_]+\b/i.test(cleanReply) ||
         /\b(?:SECRET LUCKY|DROP READY|COEDIT_)\b/.test(cleanReply) ||
+        /\b(?:composed|encoded|rendered|exported|transcribed and burned|saved final|low-sample|phase \d|inspecting codebase|midway preview|exporting a|project settings|re-render a fast preview)\b/i.test(cleanReply) ||
+        /(?:outputs|preview|working)\/|\b540x\d{3}\b|\bqa passed\b|\bwait until\b/i.test(cleanReply) ||
         /^\s*\{/.test(cleanReply);
       if (leakedToolOrTrainingArtifact) {
         const changedPlain = describePrefsPlain(Object.keys(prefPatch).length ? prefPatch : mergedPrefs) || "your style notes";
@@ -1303,10 +1571,10 @@ export async function converseWithBrain({
       }
       if (slug && coeditRoot) {
         await updateBrainStateCard(coeditRoot, slug, {
-          ...(isTrivialGreeting(cleanMsg) ? {} : { goal: stateCardBefore.goal || truncateWords(cleanMsg, 100) }),
+          ...(isGreet ? {} : { goal: stateCardBefore.goal || truncateWords(chatUserTurn, 100) }),
           ...(Object.keys(prefPatch).length ? { locked_preferences: prefPatch } : {}),
           open_question: null,
-          pushTurn: { user: cleanMsg, action: "chat", outcome: "replied_in_chat" },
+          pushTurn: { user: chatUserTurn, action: "chat", outcome: "replied_in_chat" },
         }).catch(() => null);
       }
       return {
@@ -1314,6 +1582,26 @@ export async function converseWithBrain({
         source: textInf.source,
         reply: cleanReply,
         preferences: mergedPrefs,
+      };
+    }
+    if (hasAttachments && !cleanMsg) {
+      return {
+        kind: "unavailable",
+        source: "direct_handoff",
+        brainUnavailable: true,
+        error: textInf.error || "no_llm_configured",
+        decision: {
+          action: "handoff_raw",
+          workflow: "video_edit",
+          skills: ["coedit-media-ffmpeg", "coedit-visual-qa"],
+          tools: ["probe_media", "inspect_video_qc"],
+          clarify_question: null,
+          choices: [],
+          card: null,
+          templateId: null,
+          presetId: null,
+          agent_brief: "Inspect the attached media clips and propose a concrete edit plan.",
+        },
       };
     }
   }
@@ -1324,19 +1612,21 @@ export async function converseWithBrain({
       locked_preferences: prefPatch,
     }).catch(() => null);
   }
-  const combinedGoal = isTrivialGreeting(cleanMsg) ? cleanMsg : combineRecentCreativeGoal(detail, cleanMsg);
-  const routed = await mediateUserTurn({
-    coeditRoot,
-    bundleRoot,
-    slug,
-    userMsg: combinedGoal,
-    detail,
-    allowCards,
-    brainConfig,
-    localLlm,
-    fetchFn,
-    env,
-  });
+  const combinedGoal = preRouted?.combinedGoal || (isTrivialGreeting(cleanMsg) ? cleanMsg : combineRecentCreativeGoal(detail, cleanMsg));
+  const routed =
+    preRouted ||
+    (await mediateUserTurn({
+      coeditRoot,
+      bundleRoot,
+      slug,
+      userMsg: combinedGoal,
+      detail,
+      allowCards,
+      brainConfig,
+      localLlm,
+      fetchFn,
+      env,
+    }));
   return {
     kind: routed.decision?.action === "ask_user" ? "clarify" : "creative",
     ...routed,
@@ -1414,7 +1704,14 @@ export async function mediateUserTurn({
   const validSkills = new Set(schema.skills || []);
   const validTools = new Set(schema.tools || []);
   const raw = inf.data;
-  const wf = schema.workflows.includes(raw.workflow) ? raw.workflow : stateCard?.locked?.workflow || "other";
+  let wf = schema.workflows.includes(raw.workflow) ? raw.workflow : stateCard?.locked?.workflow || "other";
+  const wantsExplicitStill = /\b(thumbnail|poster|banner|flyer|cover|still image|graphic)\b/i.test(userMsg);
+  const isStickmanGoal = !wantsExplicitStill && /\b(stickman|stick figure|whiteboard animation|doodle)\b/i.test(userMsg);
+  const isRobloxGoal = !wantsExplicitStill && /\b(roblox|obby|r6|r15)\b/i.test(userMsg);
+  const isMotionGoal = !wantsExplicitStill && /\b(9:16|short|shorts|reel|reels|tiktok|video|animation|story|trailer|clip)\b/i.test(userMsg);
+  if ((isStickmanGoal || isRobloxGoal || isMotionGoal) && (wf === "image_thumbnail" || ((isStickmanGoal || isRobloxGoal) && wf === "three_d"))) {
+    wf = isStickmanGoal || isRobloxGoal ? "animation_edit" : "video_edit";
+  }
   const pb = schema.playbook?.[wf] || schema.playbook?.other || {};
   const modelSkills = Array.isArray(raw.skills)
     ? raw.skills.filter((s) => !validSkills.size || validSkills.has(s)).slice(0, 3)
@@ -1422,8 +1719,20 @@ export async function mediateUserTurn({
   const modelTools = Array.isArray(raw.tools)
     ? raw.tools.filter((t) => !validTools.size || validTools.has(t)).slice(0, 4)
     : [];
-  const skills = modelSkills.length ? modelSkills : (pb.default_skills || []).slice(0, 3);
-  const tools = modelTools.length ? modelTools : (pb.default_tools || []).slice(0, 4);
+  const skills = isStickmanGoal
+    ? ["coedit-stickman-studio", "coedit-directing-craft", "coedit-visual-qa"]
+    : isRobloxGoal
+    ? ["coedit-roblox-content", "coedit-directing-craft", "coedit-visual-qa"]
+    : modelSkills.length
+    ? modelSkills
+    : (pb.default_skills || []).slice(0, 3);
+  const tools = isStickmanGoal
+    ? ["generate_speech_gemini", "render_html_motion_frames", "inspect_video_qc"]
+    : isRobloxGoal
+    ? ["generate_speech_gemini", "trim_concat_and_reframe", "inspect_video_qc"]
+    : modelTools.length
+    ? modelTools
+    : (pb.default_tools || []).slice(0, 4);
 
   const isAsk = raw.action === "ask_user";
   const question = isAsk ? String(raw.clarify_question || "Tell me a bit more about what we're creating — like where it's going or the vibe you have in mind?").trim() : null;
@@ -1433,6 +1742,14 @@ export async function mediateUserTurn({
   const card = isAsk && allowCards ? normalizeBrainCard(raw.card) || defaultClarifyCardForPrompt(userMsg, wf) : null;
   const brief = isAsk ? "" : String(raw.agent_brief || truncateWords(userMsg, 240)).trim().slice(0, 480);
 
+  const rawTplId = String(raw.template_id || raw.templateId || "").trim() || null;
+  const resolvedTplDecision = isStickmanGoal
+    ? "stickman_story_9x16"
+    : isRobloxGoal
+    ? "roblox_story_9x16"
+    : isMotionGoal && !wantsExplicitStill && rawTplId && /banner|promo_card/i.test(rawTplId)
+    ? null
+    : rawTplId;
   const decision = {
     action: raw.action,
     workflow: wf,
@@ -1442,7 +1759,7 @@ export async function mediateUserTurn({
     choices,
     card,
     agent_brief: brief,
-    templateId: raw.template_id || raw.templateId || null,
+    templateId: resolvedTplDecision,
     presetId: raw.preset_id || raw.presetId || null,
     reason: typeof raw.reason === "string" ? raw.reason.trim().slice(0, 200) : "",
   };
@@ -1815,6 +2132,7 @@ const DIRECT_SAFE_TOOLS = new Set([
   "coedit_preflight_check",
   "discover_installed_apps",
   "check_task_requirements",
+  "check_os_permissions",
   "get_project_state",
   "get_consent_status",
 ]);

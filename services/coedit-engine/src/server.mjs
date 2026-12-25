@@ -31,7 +31,7 @@ import {
   runBrainToolChain,
 } from "./brain/brainService.mjs";
 import { runFastLaneRecipe } from "./brain/fastLane.mjs";
-import { buildIntakeQuestions, buildIntakeState, probeInputsMetadata } from "./brain/intakeRouter.mjs";
+import { buildIntakeQuestions, buildIntakeState, probeInputsMetadata, selectSkillsAndTools } from "./brain/intakeRouter.mjs";
 import { LocalLlmManager } from "./brain/localLlmManager.mjs";
 import { createMediaIngestManager } from "./brain/mediaPreprocess.mjs";
 import { buildRevisionDeltaPacket, compileExecutionPacket } from "./brain/packetCompiler.mjs";
@@ -608,6 +608,8 @@ export async function createCoeditEngine({
           runtimes: inv.runtimes,
           providers: getProviderKeyStatus(activeRoot),
           browser: inv.browser,
+          osPermissions: inv.osPermissions || null,
+          appSurfaces: inv.appSurfaces || [],
           brain2: localLlm.getStatus({ includeModels: true }),
           toolchain: getToolchainStatus(activeRoot),
           ...state,
@@ -1459,12 +1461,17 @@ export async function createCoeditEngine({
 
         if (req.method === "POST" && subRoute === "checkpoint") {
           const body = await readJsonBody(req);
+          const approved = body.approved !== false;
+          const detailBeforeCp =
+            approved && body.checkpoint === "midway_preview" && body.notifyAgent !== false
+              ? await getProjectDetail(activeRoot, slug).catch(() => null)
+              : null;
           const out = await pythonBridge.call(
             "update_checkpoint",
             {
               slug,
               checkpoint: body.checkpoint,
-              approved: body.approved !== false,
+              approved,
               artifact_paths: body.artifact_paths || body.artifactPaths || null,
               notes: body.notes || "",
             },
@@ -1475,7 +1482,66 @@ export async function createCoeditEngine({
           const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
           broadcast("project.updated", { slug, ...(summary ? { summary } : {}) });
           if (body.notifyAgent !== false && pyRes.ok !== false && !pyRes.error) {
-            const approved = body.approved !== false;
+            const isDirectBadge =
+              detailBeforeCp?.state?.execution_badge?.mode === "direct" ||
+              detailBeforeCp?.state?.execution_badge?.mode === "guided_direct" ||
+              (detailBeforeCp?.executionPacket &&
+                ["direct", "guided_direct"].includes(detailBeforeCp.executionPacket.route) &&
+                detailBeforeCp?.state?.execution_badge?.mode !== "cli_agent");
+            if (approved && body.checkpoint === "midway_preview" && isDirectBadge && detailBeforeCp?.executionPacket?.recipe) {
+              const finalRes = await runFastLaneRecipe({
+                coeditRoot: activeRoot,
+                slug,
+                packet: detailBeforeCp.executionPacket,
+                pythonBridge,
+                quality: "final",
+                onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
+              });
+              if (finalRes.ok) {
+                await syncProjectMediaCounters(activeRoot, slug).catch(() => null);
+                await updateProjectJsonLocked(activeRoot, slug, (st) => ({
+                  ...(st || {}),
+                  midway_preview_approved: true,
+                  qa_verified: Boolean(finalRes.qa?.passed),
+                  outputs: [finalRes.outputRel],
+                  phase: finalRes.qa?.passed ? "delivered" : "qa_pending",
+                  approval_sources: {
+                    ...((st && st.approval_sources) || {}),
+                    midway_preview: "desktop_ui",
+                  },
+                  updated_at_ms: Date.now(),
+                })).catch(() => {});
+                const updatedDetail = await getProjectDetail(activeRoot, slug).catch(() => detailBeforeCp);
+                const profile = readCoeditStateFiles(activeRoot).profile || {};
+                const mediated = await mediateAgentOutcome({
+                  coeditRoot: activeRoot,
+                  bundleRoot: ENGINE_BUNDLE_ROOT,
+                  userGoal: detailBeforeCp.state?.user_prompt || detailBeforeCp.title || slug,
+                  status: "SUCCESS",
+                  detail: updatedDetail,
+                  brainConfig: {
+                    brainMode: normalizeBrainMode(profile.brainMode || "auto"),
+                    localLlmModel: profile.localLlmModel || "",
+                    useOllama: Boolean(profile.brainUseOllama),
+                  },
+                  localLlm,
+                });
+                const assistantMsg = await appendProjectMessage(activeRoot, slug, {
+                  role: "assistant",
+                  content: mediated.summary,
+                  nextChoices: mediated.nextChoices,
+                  nextCard: mediated.nextCard || null,
+                  brainReplyTemplate: mediated.replyTemplate,
+                  agentJson: mediated.agentJson,
+                  status: "done",
+                });
+                invalidateProjectCache(activeRoot, slug);
+                const deliveredSummary = await getProjectSummary(activeRoot, slug).catch(() => null);
+                broadcast("project.updated", { slug, area: "outputs", ...(deliveredSummary ? { summary: deliveredSummary } : {}) });
+                sendJson(res, 200, { ...pyRes, direct: true, result: finalRes, message: assistantMsg });
+                return;
+              }
+            }
             const notePrompt = approved
               ? `User approved '${body.checkpoint}'. Proceed to the next step cleanly.`
               : `User requested revisions on '${body.checkpoint}': ${body.notes || "Ask what feels off and adjust before regenerating."}`;
@@ -1710,10 +1776,11 @@ export async function createCoeditEngine({
           const isDirectRoute =
             packet.route === "direct" ||
             packet.route === "guided_direct" ||
+            Boolean(packet.recipe && ["html_motion", "html_banner", "reframe", "reframe_caption"].includes(packet.recipe.kind)) ||
             (Array.isArray(plan.toolCalls) && plan.toolCalls.length > 0);
           const targetBadge = isDirectRoute
             ? {
-                mode: packet.route,
+                mode: packet.route === "direct" ? "direct" : "guided_direct",
                 label: `${packet.route === "direct" ? "Direct" : "Guided"} · ${skillCount} skill${skillCount === 1 ? "" : "s"}`,
                 driver: "coedit",
                 skillCount,
@@ -1766,7 +1833,20 @@ export async function createCoeditEngine({
               useOllama: Boolean(profile.brainUseOllama),
             };
             let fastRes = { ok: false };
-            if (Array.isArray(plan.toolCalls) && plan.toolCalls.length > 0) {
+            const preferRecipeFirst = Boolean(
+              packet.recipe && ["html_motion", "html_banner", "reframe", "reframe_caption"].includes(packet.recipe.kind)
+            );
+            if (preferRecipeFirst) {
+              fastRes = await runFastLaneRecipe({
+                coeditRoot: activeRoot,
+                slug,
+                packet,
+                pythonBridge,
+                quality: reqQuality,
+                onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
+              });
+            }
+            if (!fastRes.ok && Array.isArray(plan.toolCalls) && plan.toolCalls.length > 0) {
               fastRes = await runBrainToolChain({
                 coeditRoot: activeRoot,
                 bundleRoot: ENGINE_BUNDLE_ROOT,
@@ -1781,7 +1861,7 @@ export async function createCoeditEngine({
                 onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
               });
             }
-            if (!fastRes.ok && packet.recipe) {
+            if (!fastRes.ok && !preferRecipeFirst && packet.recipe) {
               fastRes = await runFastLaneRecipe({
                 coeditRoot: activeRoot,
                 slug,
@@ -1875,6 +1955,7 @@ export async function createCoeditEngine({
           }
           const projDir = resolveInside(path.join(activeRoot, "projects"), slug);
           const body = await readJsonBody(req);
+          const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
           const cardSummary =
             body.cardSelections && typeof body.cardSelections === "object"
               ? Object.entries(body.cardSelections)
@@ -1883,12 +1964,12 @@ export async function createCoeditEngine({
                   .join("; ")
               : "";
           const userPrompt = String(body.prompt || cardSummary || "").trim();
-          if (!userPrompt) {
+          if (!userPrompt && !rawAttachments.length) {
             sendJson(res, 400, { ok: false, error: "prompt_required" });
             return;
           }
-          if (!isTrivialGreeting(userPrompt) && detail.files?.inputs?.length) {
-            const freshManifest = await mediaIngest.ensureIngested(slug, { timeoutMs: 3500 }).catch(() => null);
+          if ((!isTrivialGreeting(userPrompt) || rawAttachments.length > 0) && detail.files?.inputs?.length) {
+            const freshManifest = await mediaIngest.ensureIngested(slug, { timeoutMs: 4500 }).catch(() => null);
             if (freshManifest) detail.mediaManifest = freshManifest;
           }
           const profile = readCoeditStateFiles(activeRoot).profile || {};
@@ -1903,12 +1984,13 @@ export async function createCoeditEngine({
             slug,
             userMsg: userPrompt,
             detail,
-            attachments: body.attachments || [],
+            attachments: rawAttachments,
             cardSelections: body.cardSelections || null,
             allowCards: Boolean(body.allowCards),
             brainConfig: brainCfg,
             localLlm,
           });
+          const userChatDisplay = userPrompt || `Attached ${rawAttachments.map((a) => a.name).filter(Boolean).join(", ") || "media"}`;
 
           const maybePromoteGreetingTitle = async (candidateText) => {
             const curTitle = String(detail.title || detail.state?.title || "").trim();
@@ -1923,8 +2005,8 @@ export async function createCoeditEngine({
           if (conv.kind === "chat") {
             await appendProjectMessage(activeRoot, slug, {
               role: "user",
-              content: userPrompt,
-              attachments: body.attachments || [],
+              content: userChatDisplay,
+              attachments: rawAttachments,
             });
             const chatReplyMsg = await appendProjectMessage(activeRoot, slug, {
               role: "assistant",
@@ -2004,14 +2086,14 @@ export async function createCoeditEngine({
           }
 
           if (brainUnavailable) {
-            await maybePromoteGreetingTitle(userPrompt);
+            await maybePromoteGreetingTitle(userChatDisplay);
             const chatRes = await orchestrator.sendChatMessage({
               slug,
-              prompt: userPrompt,
+              prompt: userChatDisplay,
               driver: body.driver || "",
               model: body.model || "",
               effort: body.effort || "",
-              attachments: body.attachments || [],
+              attachments: rawAttachments,
               mode: body.mode === "steer" ? "steer" : "queue",
             });
             invalidateProjectCache(activeRoot, slug);
@@ -2046,23 +2128,61 @@ export async function createCoeditEngine({
                 : decision.workflow === "image_thumbnail"
                 ? "16:9"
                 : "9:16");
+            const explicitMotionVideoGoal =
+              !/\b(thumbnail|banner|poster|flyer|cover|social card)\b/i.test(goalText) &&
+              /\b(9:16|short|shorts|reel|reels|tiktok|stickman|roblox|video|clip|animation|trailer)\b/i.test(goalText);
+            const isStillGoal =
+              chosenTemplateId && /banner|promo_card/.test(chosenTemplateId)
+                ? true
+                : /\b(thumbnail|banner|poster|flyer|social card)\b/i.test(goalText) ||
+                  (!explicitMotionVideoGoal && decision.workflow === "image_thumbnail");
+            const firstVid = probedMedia.find((m) => m.hasVideo && m.durationSec > 0);
+            const durMatch = /\b(\d{1,3})[\s-]*(?:s|sec|secs|seconds?)\b/i.exec(goalText);
+            const resolvedLengthSec =
+              selAnswers.lengthSec ??
+              lockedPrefs.lengthSec ??
+              detail?.intake?.answers?.lengthSec ??
+              (isStillGoal ? 0 : durMatch ? Math.max(1, Math.min(300, Number(durMatch[1]))) : firstVid ? Math.max(1, Math.round(firstVid.durationSec)) : 8);
+            const resolvedAudioMode =
+              lockedPrefs.audioMode ||
+              detail?.intake?.answers?.audioMode ||
+              (isStillGoal ? "none" : firstVid ? "keep" : "captions_only");
+            const builtAnswers = {
+              platform: selAnswers.platform || lockedPrefs.platform || detail?.intake?.answers?.platform || (aspect === "16:9" ? "youtube" : "tiktok"),
+              aspect,
+              mood: selAnswers.mood || lockedPrefs.presetId || lockedPrefs.mood || detail?.intake?.answers?.mood || "clean",
+              audioMode: resolvedAudioMode,
+              lengthSec: resolvedLengthSec,
+              ...(typeof lockedPrefs.stripAudio === "boolean" ? { stripAudio: lockedPrefs.stripAudio } : {}),
+              ...(typeof lockedPrefs.captionsKeep === "boolean" ? { captionsKeep: lockedPrefs.captionsKeep } : {}),
+              ...selAnswers,
+            };
+            const mediaRouting =
+              probedMedia.length > 0 && !chosenTemplateId
+                ? selectSkillsAndTools({ prompt: goalText, answers: builtAnswers, media: probedMedia })
+                : null;
+            let attachedRecipe = mediaRouting?.recipe ? { ...mediaRouting.recipe } : null;
+            if (attachedRecipe && (attachedRecipe.kind === "reframe" || attachedRecipe.kind === "reframe_caption")) {
+              if (builtAnswers.captionsKeep === false && !/\b(?:add captions?|auto[- ]?caption|subtitle)\b/i.test(goalText)) {
+                attachedRecipe.kind = "reframe";
+                delete attachedRecipe.captions;
+              }
+              if (typeof builtAnswers.stripAudio === "boolean" && !/\bkeep audio|original audio|keep sound\b/i.test(goalText)) {
+                attachedRecipe.stripAudio = builtAnswers.stripAudio;
+              }
+            }
+            const mergedSkills = Array.from(new Set([...(decision.skills || []), ...(mediaRouting?.skills || [])]));
+            const mergedTools = Array.from(new Set([...(decision.tools || []), ...(mediaRouting?.tools || [])]));
             return {
               version: 2,
               slug,
               prompt: goalText,
               media: probedMedia,
-              answers: {
-                platform: selAnswers.platform || lockedPrefs.platform || detail?.intake?.answers?.platform || (aspect === "16:9" ? "youtube" : "tiktok"),
-                aspect,
-                mood: selAnswers.mood || lockedPrefs.presetId || lockedPrefs.mood || detail?.intake?.answers?.mood || "clean",
-                ...(lockedPrefs.audioMode ? { audioMode: lockedPrefs.audioMode } : {}),
-                ...(typeof lockedPrefs.captionsKeep === "boolean" ? { captionsKeep: lockedPrefs.captionsKeep } : {}),
-                ...(lockedPrefs.lengthSec ? { lengthSec: lockedPrefs.lengthSec } : {}),
-                ...selAnswers,
-              },
-              workflowId: decision.workflow,
-              skills: decision.skills || [],
-              tools: decision.tools || [],
+              answers: builtAnswers,
+              workflowId: mediaRouting?.recipe ? mediaRouting.workflowId : decision.workflow,
+              ...(attachedRecipe ? { recipe: attachedRecipe, routeHint: mediaRouting.routeHint } : {}),
+              skills: mergedSkills,
+              tools: mergedTools,
               confirmed: true,
               updatedAtMs: Date.now(),
             };
@@ -2078,12 +2198,12 @@ export async function createCoeditEngine({
             });
           };
 
-          if (decision.action === "run_preset_recipe" && decision.templateId) {
+          if (decision.action === "run_preset_recipe" && (decision.templateId || ["stickman", "roblox"].includes(decision.workflow))) {
             const presetIntake = buildModelIntake(userPrompt);
             const hydrated = hydrateTemplateRecipe({
               prompt: userPrompt,
               workflowId: decision.workflow,
-              templateId: decision.templateId,
+              templateId: decision.templateId || "",
               presetId: decision.presetId || "",
               answers: presetIntake.answers,
               media: presetIntake.media,
@@ -2091,97 +2211,118 @@ export async function createCoeditEngine({
               bundleRoot: ENGINE_BUNDLE_ROOT,
             });
             presetIntake.recipe = hydrated.recipe;
-            const planRes = await planWithBrain({
-              coeditRoot: activeRoot,
-              bundleRoot: ENGINE_BUNDLE_ROOT,
-              intake: presetIntake,
-              instruction: decision.agent_brief || "",
-              templateId: decision.templateId,
-              presetId: decision.presetId || "",
-              ...brainCfg,
-              localLlm,
-            });
-            const presetPlan = planRes.ok
-              ? {
-                  ...planRes,
-                  route: planRes.route === "cli_agent" ? "guided_direct" : planRes.route,
-                  recipe: planRes.recipe?.templateId ? planRes.recipe : hydrated.recipe,
-                  templateMeta: planRes.templateMeta || hydrated.templateMeta,
-                }
-              : null;
-            if (presetPlan) {
-              const packet = compileExecutionPacket({
+            if (hydrated.recipe) {
+              const planRes = await planWithBrain({
                 coeditRoot: activeRoot,
                 bundleRoot: ENGINE_BUNDLE_ROOT,
-                slug,
                 intake: presetIntake,
-                plan: presetPlan,
-                revision: Number(detail.state?.revision || 1),
+                instruction: decision.agent_brief || "",
+                templateId: hydrated.templateMeta?.templateId || decision.templateId || "",
+                presetId: hydrated.templateMeta?.presetId || decision.presetId || "",
+                ...brainCfg,
+                localLlm,
               });
-              let fastRes = { ok: false };
-              if (Array.isArray(presetPlan.toolCalls) && presetPlan.toolCalls.length > 0) {
-                fastRes = await runBrainToolChain({
+              const presetPlan = planRes.ok
+                ? {
+                    ...planRes,
+                    route: planRes.route === "cli_agent" ? "guided_direct" : planRes.route,
+                    recipe: planRes.recipe?.templateId ? planRes.recipe : hydrated.recipe,
+                    templateMeta: planRes.templateMeta || hydrated.templateMeta,
+                  }
+                : null;
+              if (presetPlan) {
+                const packet = compileExecutionPacket({
                   coeditRoot: activeRoot,
                   bundleRoot: ENGINE_BUNDLE_ROOT,
                   slug,
-                  userGoal: userPrompt,
-                  plannedCalls: presetPlan.toolCalls,
-                  detail,
-                  brainConfig: brainCfg,
-                  localLlm,
-                  pythonBridge,
-                  onStep: emitBrainStep,
-                  onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
+                  intake: presetIntake,
+                  plan: presetPlan,
+                  revision: Number(detail.state?.revision || 1),
                 });
-              }
-              if (!fastRes.ok && packet.recipe) {
-                fastRes = await runFastLaneRecipe({
-                  coeditRoot: activeRoot,
-                  slug,
-                  packet,
-                  pythonBridge,
-                  quality: "preview",
-                  onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
-                });
-              }
-              if (fastRes.ok) {
-                await appendProjectMessage(activeRoot, slug, {
-                  role: "user",
-                  content: userPrompt,
-                  attachments: body.attachments || [],
-                });
-                await syncProjectMediaCounters(activeRoot, slug).catch(() => null);
-                await updateProjectJsonLocked(activeRoot, slug, (st) => ({
-                  ...(st || {}),
-                  brief_approved: true,
-                  previews: [fastRes.outputRel],
-                  phase: "preview_pending",
-                  updated_at_ms: Date.now(),
-                })).catch(() => {});
-                const updatedDetail = await getProjectDetail(activeRoot, slug).catch(() => detail);
-                const mediated = await mediateAgentOutcome({
-                  coeditRoot: activeRoot,
-                  bundleRoot: ENGINE_BUNDLE_ROOT,
-                  userGoal: userPrompt,
-                  status: "SUCCESS",
-                  detail: updatedDetail,
-                  brainConfig: brainCfg,
-                  localLlm,
-                });
-                const assistantMsg = await appendProjectMessage(activeRoot, slug, {
-                  role: "assistant",
-                  content: mediated.summary,
-                  nextChoices: mediated.nextChoices,
-                  nextCard: mediated.nextCard || null,
-                  brainReplyTemplate: mediated.replyTemplate,
-                  agentJson: mediated.agentJson,
-                  status: "done",
-                });
-                invalidateProjectCache(activeRoot, slug);
-                const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
-                broadcast("project.updated", { slug, area: "preview", ...(summary ? { summary } : {}) });
-                sendJson(res, 200, { ok: true, mode: "fast_preset", source, decision, result: fastRes, message: assistantMsg });
-                return;
+                await writeJsonAtomic(path.join(projDir, "intake.json"), presetIntake);
+                await writeJsonAtomic(path.join(projDir, "plan.json"), presetPlan);
+                await writeJsonAtomic(path.join(projDir, "execution_packet.json"), packet);
+                let fastRes = { ok: false };
+                if (packet.recipe && ["html_motion", "html_banner", "reframe", "reframe_caption"].includes(packet.recipe.kind)) {
+                  fastRes = await runFastLaneRecipe({
+                    coeditRoot: activeRoot,
+                    slug,
+                    packet,
+                    pythonBridge,
+                    quality: "preview",
+                    onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
+                  });
+                }
+                if (!fastRes.ok && Array.isArray(presetPlan.toolCalls) && presetPlan.toolCalls.length > 0) {
+                  fastRes = await runBrainToolChain({
+                    coeditRoot: activeRoot,
+                    bundleRoot: ENGINE_BUNDLE_ROOT,
+                    slug,
+                    userGoal: userPrompt,
+                    plannedCalls: presetPlan.toolCalls,
+                    detail,
+                    brainConfig: brainCfg,
+                    localLlm,
+                    pythonBridge,
+                    onStep: emitBrainStep,
+                    onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
+                  });
+                }
+                if (!fastRes.ok && packet.recipe) {
+                  fastRes = await runFastLaneRecipe({
+                    coeditRoot: activeRoot,
+                    slug,
+                    packet,
+                    pythonBridge,
+                    quality: "preview",
+                    onBeforeHeavyRender: () => localLlm.pauseForHeavyRender(),
+                  });
+                }
+                if (fastRes.ok) {
+                  await appendProjectMessage(activeRoot, slug, {
+                    role: "user",
+                    content: userPrompt,
+                    attachments: body.attachments || [],
+                  });
+                  await syncProjectMediaCounters(activeRoot, slug).catch(() => null);
+                  await updateProjectJsonLocked(activeRoot, slug, (st) => ({
+                    ...(st || {}),
+                    brief_approved: true,
+                    previews: [fastRes.outputRel],
+                    phase: "preview_pending",
+                    execution_badge: {
+                      mode: "guided_direct",
+                      label: `Guided · ${(packet.skills || []).length} skill${(packet.skills || []).length === 1 ? "" : "s"}`,
+                      driver: "coedit",
+                      skillCount: (packet.skills || []).length,
+                    },
+                    updated_at_ms: Date.now(),
+                  })).catch(() => {});
+                  const updatedDetail = await getProjectDetail(activeRoot, slug).catch(() => detail);
+                  const mediated = await mediateAgentOutcome({
+                    coeditRoot: activeRoot,
+                    bundleRoot: ENGINE_BUNDLE_ROOT,
+                    userGoal: userPrompt,
+                    status: "SUCCESS",
+                    detail: updatedDetail,
+                    brainConfig: brainCfg,
+                    localLlm,
+                  });
+                  const assistantMsg = await appendProjectMessage(activeRoot, slug, {
+                    role: "assistant",
+                    content: mediated.summary,
+                    nextChoices: mediated.nextChoices,
+                    nextCard: mediated.nextCard || null,
+                    brainReplyTemplate: mediated.replyTemplate,
+                    agentJson: mediated.agentJson,
+                    status: "done",
+                  });
+                  invalidateProjectCache(activeRoot, slug);
+                  const summary = await getProjectSummary(activeRoot, slug).catch(() => null);
+                  broadcast("project.updated", { slug, area: "preview", ...(summary ? { summary } : {}) });
+                  sendJson(res, 200, { ok: true, mode: "fast_preset", source, decision, result: fastRes, message: assistantMsg });
+                  return;
+                }
               }
             }
           }
@@ -2315,13 +2456,13 @@ export async function createCoeditEngine({
 
           const chatRes = await orchestrator.sendChatMessage({
             slug,
-            prompt: userPrompt,
+            prompt: userChatDisplay,
             agentPrompt: enrichedPrompt,
             turnKind: "build",
             driver: body.driver || "",
             model: body.model || "",
             effort: body.effort || "",
-            attachments: body.attachments || [],
+            attachments: rawAttachments,
             mode: body.mode === "steer" ? "steer" : "queue",
           });
           invalidateProjectCache(activeRoot, slug);

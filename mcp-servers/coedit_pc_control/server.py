@@ -175,20 +175,22 @@ def _ensure_macos_ax_helper() -> str | None:
         try:
             _AX_BIN_PATH.parent.mkdir(parents=True, exist_ok=True)
             tmp_bin = _AX_BIN_PATH.parent / f".coedit_ax.{os.getpid()}.tmp"
-            res = subprocess.run(
-                [swiftc, "-O", str(_AX_SWIFT_SRC), "-o", str(tmp_bin)],
-                capture_output=True,
-                text=True,
-                timeout=45,
-            )
-            if res.returncode == 0 and tmp_bin.is_file():
-                os.chmod(tmp_bin, 0o755)
-                os.replace(tmp_bin, _AX_BIN_PATH)
-                return str(_AX_BIN_PATH)
             try:
-                tmp_bin.unlink(missing_ok=True)
-            except OSError:
-                pass
+                res = subprocess.run(
+                    [swiftc, "-O", str(_AX_SWIFT_SRC), "-o", str(tmp_bin)],
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                )
+                if res.returncode == 0 and tmp_bin.is_file():
+                    os.chmod(tmp_bin, 0o755)
+                    os.replace(tmp_bin, _AX_BIN_PATH)
+                    return str(_AX_BIN_PATH)
+            finally:
+                try:
+                    tmp_bin.unlink(missing_ok=True)
+                except OSError:
+                    pass
         except Exception:
             pass
     return str(_AX_BIN_PATH) if _AX_BIN_PATH.is_file() else None

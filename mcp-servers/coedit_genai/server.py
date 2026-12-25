@@ -798,11 +798,9 @@ class _WarmPlaywrightWorker:
             if not ffmpeg:
                 return {"ok": False, "error": "ffmpeg_not_found"}
 
-            img_type = "jpeg" if quality == "preview" else "png"
-            vcodec = "mjpeg" if img_type == "jpeg" else "png"
-            shot_kwargs: dict[str, Any] = {"type": img_type}
-            if img_type == "jpeg":
-                shot_kwargs["quality"] = 84
+            img_type = "jpeg"
+            vcodec = "mjpeg"
+            shot_kwargs: dict[str, Any] = {"type": "jpeg", "quality": 84 if quality == "preview" else 95}
 
             enc_args = select_h264_encoder_args(ffmpeg, quality=quality)
             ffmpeg_cmd = [

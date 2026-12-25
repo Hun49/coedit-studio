@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveInside } from "../envPath.mjs";
 import { loadPresetCatalog, loadTemplateCatalog, resolveMotionTheme } from "./templateRegistry.mjs";
@@ -66,11 +66,20 @@ export async function runFastLaneRecipe({
   }
 
   const isStillKind = recipe.kind === "thumbnail" || recipe.kind === "html_banner";
-  const outRel = packet?.targets?.outputPath || "";
-  const outName = path.basename(outRel || (isStillKind ? `${slug}-final.png` : `${slug}-final.mp4`));
+  const outRel =
+    quality === "preview"
+      ? packet?.targets?.previewPath || packet?.targets?.outputPath || ""
+      : packet?.targets?.outputPath || "";
+  const fallbackExt = isStillKind ? ".png" : ".mp4";
+  const fallbackSuffix = quality === "preview" ? "-preview" : "-final";
+  const rawBaseName = path.basename(outRel || `${slug}${fallbackSuffix}${fallbackExt}`);
+  const outName = rawBaseName.replace(/\.(?:png|jpg|jpeg|webp|mp4|mov|webm)$/i, "") + fallbackExt;
   const outDir = path.join(projDir, quality === "preview" ? "preview" : "outputs");
+  const workingDir = path.join(projDir, "working");
   await mkdir(outDir, { recursive: true });
+  await mkdir(workingDir, { recursive: true });
   const outputPath = path.join(outDir, outName);
+  const stagedOutPath = path.join(workingDir, `.stage-${quality}-${outName}`);
 
   const aspect = recipe.aspect || packet?.brief?.aspect || (isStillKind ? "16:9" : "9:16");
   const mood = recipe.mood || packet?.brief?.mood || "clean";
@@ -99,8 +108,6 @@ export async function runFastLaneRecipe({
         muted: theme.muted,
         accent: theme.accent,
       };
-      const workingDir = path.join(projDir, "working");
-      await mkdir(workingDir, { recursive: true });
       const stagedHtmlPath = path.join(workingDir, `${slug}-${tpl.id}.html`);
       const renderedHtml = injectTemplateSlotsHtml(readFileSync(tpl.absFile, "utf8"), slotData);
       await writeFile(stagedHtmlPath, renderedHtml, "utf8");
@@ -110,28 +117,35 @@ export async function runFastLaneRecipe({
       const reqWidth = isMotion && quality === "preview" ? Math.round(dims.width / 2) : (tpl.width || dims.width);
       const reqHeight = isMotion && quality === "preview" ? Math.round(dims.height / 2) : (tpl.height || dims.height);
       const renderRes = unwrapBridge(
-        await pythonBridge.call("genai_render_html_motion_frames", {
-          html_path: stagedHtmlPath,
-          output_path: outputPath,
-          width: reqWidth,
-          height: reqHeight,
-          fps: isMotion ? (quality === "preview" ? 24 : tpl.fps || 30) : 1,
-          duration_sec: isMotion ? Number(recipe.durationSec || tpl.defaultDurationSec || 5) : 1.0,
-          mode: isMotion ? "mp4" : "png_still",
-          quality: quality === "preview" ? "preview" : "final",
-        })
+        await pythonBridge.call(
+          "genai_render_html_motion_frames",
+          {
+            html_path: stagedHtmlPath,
+            output_path: stagedOutPath,
+            width: reqWidth,
+            height: reqHeight,
+            fps: isMotion ? (quality === "preview" ? 24 : tpl.fps || 30) : 1,
+            duration_sec: isMotion ? Number(recipe.durationSec || tpl.defaultDurationSec || 5) : 1.0,
+            mode: isMotion ? "mp4" : "png_still",
+            quality: quality === "preview" ? "preview" : "final",
+          },
+          { timeoutMs: isMotion ? 240_000 : 45_000 }
+        )
       );
       if (!renderRes?.ok) {
+        await rm(stagedOutPath, { force: true }).catch(() => {});
         return { ok: false, fallbackToCli: true, reason: renderRes?.error || "html_template_render_failed" };
       }
       const qa = unwrapBridge(
         await pythonBridge.call(
           isMotion ? "vision_inspect_video_qc" : "vision_inspect_image_metrics",
           isMotion
-            ? { video_path: outputPath, expected_aspect: ASPECT_DIMS[tpl.aspect] ? tpl.aspect : null }
-            : { image_path: outputPath }
+            ? { video_path: stagedOutPath, expected_aspect: ASPECT_DIMS[tpl.aspect] ? tpl.aspect : null }
+            : { image_path: stagedOutPath },
+          { timeoutMs: 60_000 }
         )
       );
+      await rename(stagedOutPath, outputPath);
       return {
         ok: true,
         direct: true,
@@ -152,23 +166,29 @@ export async function runFastLaneRecipe({
       const titleText = String(recipe.titleText || packet?.brief?.title || slug).slice(0, 64);
       const subText = String(recipe.subtitleText || "").slice(0, 72);
       const renderRes = unwrapBridge(
-        await pythonBridge.call("media_create_thumbnail", {
-          output_path: outputPath,
-          width: dims.width,
-          height: dims.height,
-          background_image: bgAbs && existsSync(bgAbs) ? bgAbs : null,
-          bg_color: palette.bg,
-          title_text: titleText,
-          subtitle_text: subText,
-          accent_color: palette.accent,
-        })
+        await pythonBridge.call(
+          "media_create_thumbnail",
+          {
+            output_path: stagedOutPath,
+            width: dims.width,
+            height: dims.height,
+            background_image: bgAbs && existsSync(bgAbs) ? bgAbs : null,
+            bg_color: palette.bg,
+            title_text: titleText,
+            subtitle_text: subText,
+            accent_color: palette.accent,
+          },
+          { timeoutMs: 45_000 }
+        )
       );
       if (!renderRes?.ok) {
+        await rm(stagedOutPath, { force: true }).catch(() => {});
         return { ok: false, fallbackToCli: true, reason: renderRes?.error || "thumbnail_render_failed" };
       }
       const qa = unwrapBridge(
-        await pythonBridge.call("vision_inspect_image_metrics", { image_path: outputPath })
+        await pythonBridge.call("vision_inspect_image_metrics", { image_path: stagedOutPath }, { timeoutMs: 30_000 })
       );
+      await rename(stagedOutPath, outputPath);
       return {
         ok: true,
         direct: true,
@@ -180,7 +200,7 @@ export async function runFastLaneRecipe({
       };
     }
 
-    if (recipe.kind === "reframe") {
+    if (recipe.kind === "reframe" || recipe.kind === "reframe_caption") {
       const srcRel = String(recipe.sourcePath || "").trim();
       const srcAbs = srcRel ? resolveInside(projDir, srcRel) : null;
       if (!srcAbs || !existsSync(srcAbs)) {
@@ -193,40 +213,71 @@ export async function runFastLaneRecipe({
       const targetLen = Number(recipe.targetLengthSec || 0);
       const clipSpec = { path: srcAbs, start_sec: startSec };
       if (targetLen > 0) clipSpec.duration_sec = targetLen;
+      const reframePath = recipe.captions ? path.join(workingDir, `${slug}-reframe-raw.mp4`) : stagedOutPath;
       const renderRes = unwrapBridge(
-        await pythonBridge.call("media_trim_concat_reframe", {
-          clips: [clipSpec],
-          output_path: outputPath,
-          width: quality === "preview" ? Math.round(dims.width / 2) : dims.width,
-          height: quality === "preview" ? Math.round(dims.height / 2) : dims.height,
-          fps: quality === "preview" ? 24 : 30,
-          audio_path: audioAbs && existsSync(audioAbs) ? audioAbs : null,
-          quality,
-          title_text: String(recipe.titleText || "").slice(0, 48),
-        })
+        await pythonBridge.call(
+          "media_trim_concat_reframe",
+          {
+            clips: [clipSpec],
+            output_path: reframePath,
+            width: quality === "preview" ? Math.round(dims.width / 2) : dims.width,
+            height: quality === "preview" ? Math.round(dims.height / 2) : dims.height,
+            fps: quality === "preview" ? 24 : 30,
+            audio_path: audioAbs && existsSync(audioAbs) ? audioAbs : null,
+            quality,
+            title_text: String(recipe.titleText || "").slice(0, 48),
+          },
+          { timeoutMs: 180_000 }
+        )
       );
       if (!renderRes?.ok) {
+        await rm(stagedOutPath, { force: true }).catch(() => {});
         return { ok: false, fallbackToCli: true, reason: renderRes?.error || "reframe_render_failed" };
       }
+      let finalRenderRes = renderRes;
+      if (recipe.captions) {
+        const capRes = unwrapBridge(
+          await pythonBridge.call(
+            "media_apply_captions_and_look",
+            {
+              video_path: reframePath,
+              output_path: stagedOutPath,
+              quality,
+            },
+            { timeoutMs: 180_000 }
+          )
+        );
+        if (!capRes?.ok) {
+          await rm(stagedOutPath, { force: true }).catch(() => {});
+          return { ok: false, fallbackToCli: true, reason: capRes?.error || "caption_render_failed" };
+        }
+        finalRenderRes = capRes;
+      }
       const qa = unwrapBridge(
-        await pythonBridge.call("vision_inspect_video_qc", {
-          video_path: outputPath,
-          expected_aspect: ASPECT_DIMS[aspect] ? aspect : null,
-        })
+        await pythonBridge.call(
+          "vision_inspect_video_qc",
+          {
+            video_path: stagedOutPath,
+            expected_aspect: ASPECT_DIMS[aspect] ? aspect : null,
+          },
+          { timeoutMs: 60_000 }
+        )
       );
+      await rename(stagedOutPath, outputPath);
       return {
         ok: true,
         direct: true,
-        kind: "reframe",
+        kind: recipe.kind,
         outputPath,
         outputRel: path.relative(projDir, outputPath).split(path.sep).join("/"),
-        render: renderRes,
+        render: finalRenderRes,
         qa,
       };
     }
 
     return { ok: false, fallbackToCli: true, reason: `unsupported_direct_recipe:${recipe.kind}` };
   } catch (err) {
+    await rm(stagedOutPath, { force: true }).catch(() => {});
     return { ok: false, fallbackToCli: true, reason: err?.message || "fast_lane_exception" };
   }
 }

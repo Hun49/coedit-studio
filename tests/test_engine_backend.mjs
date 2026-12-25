@@ -2362,7 +2362,12 @@ test("Runtime CLI fix: JSON error payloads surface clearly and driver switches i
   try {
     const project = await createProject(tmpRoot, { name: "Driver Switch Fix" });
     await orch.sendChatMessage({ slug: project.slug, prompt: "First attempt via opencode", driver: "opencode" });
-    await new Promise((r) => setTimeout(r, 80));
+    const failDeadline = Date.now() + 3000;
+    while (Date.now() < failDeadline) {
+      const errIdx = events.findIndex((e) => e.event === "agent.error");
+      if (errIdx >= 0 && events.slice(errIdx + 1).some((e) => e.event === "project.updated")) break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
 
     const afterFail = await getProjectDetail(tmpRoot, project.slug);
     const errMsg = afterFail.messages.find((m) => m.role === "assistant");
@@ -2373,9 +2378,15 @@ test("Runtime CLI fix: JSON error payloads surface clearly and driver switches i
     assert.equal(afterFail.state.conversation_ids?.opencode, "ses_opencode_only_99");
 
     // Switching the SAME project to `agy` must NOT pass OpenCode's `ses_...` ID to `agy --conversation`
+    const prevEventsLen = events.length;
     const agyRes = await orch.sendChatMessage({ slug: project.slug, prompt: "Continue with agy", driver: "agy" });
     assert.equal(agyRes.ok, true);
-    await new Promise((r) => setTimeout(r, 60));
+    const agyDeadline = Date.now() + 3000;
+    while (Date.now() < agyDeadline) {
+      const resIdx = events.findIndex((e, i) => i >= prevEventsLen && e.event === "agent.result");
+      if (resIdx >= 0 && events.slice(resIdx + 1).some((e) => e.event === "project.updated")) break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
 
     const agyCall = seenSpawns.find((s) => s.cmd.includes("agy"));
     assert.ok(agyCall);

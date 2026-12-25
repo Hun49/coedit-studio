@@ -1,6 +1,6 @@
 [project]
 name = "coedit-mcp-suite"
-version = "0.8.0b3"
+version = "0.9.0b1"
 description = "Cross-platform local MCP servers for CoEdit creative directing, FFmpeg/Whisper media, vision QA, Gemini GenAI, Blender, CapCut, Adobe, Resolve, and PC control."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -1,6 +1,6 @@
 {
   "name": "coedit-desktop",
-  "version": "0.8.0-beta.3",
+  "version": "0.9.0-beta.1",
   "private": true,
   "license": "MIT",
   "author": "Hun49 <hun.wrk0966@gmail.com>",
@@ -69,15 +69,20 @@
         "to": "studio-bundle/presets"
       },
       {
+        "from": "../../training/brain2/schema.json",
+        "to": "studio-bundle/training/brain2/schema.json"
+      },
+      {
         "from": "../../scripts",
         "to": "studio-bundle/scripts"
       },
       {
-        "from": "../../templates/remotion-studio",
-        "to": "studio-bundle/templates/remotion-studio",
+        "from": "../../templates",
+        "to": "studio-bundle/templates",
         "filter": [
           "**/*",
-          "!**/node_modules/**"
+          "!**/node_modules/**",
+          "!**/out/**"
         ]
       },
       {

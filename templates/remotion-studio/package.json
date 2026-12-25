@@ -1,6 +1,6 @@
 {
   "name": "coedit-remotion-studio",
-  "version": "0.8.0-beta.3",
+  "version": "0.9.0-beta.1",
   "private": true,
   "scripts": {
     "studio": "remotion studio",

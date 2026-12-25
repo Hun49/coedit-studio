@@ -150,13 +150,14 @@ export function collectStudioPackEntries(repoRoot) {
     }
   };
 
-  for (const f of ["AGENTS.md", "GEMINI.md", "THIRD_PARTY_NOTICES.md", "package.json", "pyproject.toml", "uv.lock", ".mcp.json", ".cursor/mcp.json", "opencode.json"]) {
+  for (const f of ["AGENTS.md", "GEMINI.md", "THIRD_PARTY_NOTICES.md", "package.json", "pyproject.toml", "uv.lock", ".mcp.json", ".cursor/mcp.json", "opencode.json", "training/brain2/schema.json"]) {
     addFile(f);
   }
   walk(".agents/skills");
   walk("skills");
   walk("mcp-servers", (rel) => rel === "mcp-servers/custom" || rel.startsWith("mcp-servers/custom/"));
   walk("presets");
+  walk("templates", (rel) => rel.includes("/node_modules/") || rel.endsWith("/node_modules") || rel.includes("/out/") || rel.endsWith("/out"));
   walk("scripts");
   walk("plugins/coedit");
   walk(".claude");
@@ -165,7 +166,7 @@ export function collectStudioPackEntries(repoRoot) {
 
 export function buildStudioPackArtifacts({ repoRoot, outDir, packVersion, minAppVersion = "" } = {}) {
   const rootPkg = readJsonSafe(path.join(repoRoot, "package.json"), {});
-  const appVer = String(rootPkg.version || "0.8.0-beta.3");
+  const appVer = String(rootPkg.version || "0.9.0-beta.1");
   const ver = String(packVersion || appVer);
   const minVer = String(minAppVersion || appVer);
   const entries = collectStudioPackEntries(repoRoot);

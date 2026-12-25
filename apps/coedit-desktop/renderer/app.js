@@ -50,6 +50,7 @@ const state = {
   streamingText: "",
   streamingTools: [],
   streamingCallouts: [],
+  streamingThinking: null,
   pendingTweakGate: null,
   pendingStageFocus: false,
   calloutState: {}, // id -> 'allowed' | 'dismissed'
@@ -73,6 +74,7 @@ const state = {
   toolStartTimes: new Map(),
   errorNotice: "",
   intakeDraftAnswers: {},
+  brainCardDraft: {},
   planEditOpen: false,
   dragDepth: 0,
   themeChoice: localStorage.getItem("coedit_theme") || "system",
@@ -404,10 +406,47 @@ async function refreshTooling() {
       const brainSel = $("brainModeSelect");
       const brainBadge = $("brainModeBadge");
       const bm = String(state.tooling?.profile?.brainMode || "auto").toLowerCase();
-      if (brainSel) brainSel.value = ["auto", "gemini", "rules", "cli_planner"].includes(bm) ? bm : "auto";
+      if (brainSel) brainSel.value = ["auto", "local_llm", "gemini", "rules", "cli_planner"].includes(bm) ? bm : "auto";
       if (brainBadge) {
-        brainBadge.textContent = bm === "gemini" ? "GEMINI" : bm === "rules" ? "RULES" : bm === "cli_planner" ? "CLI" : "AUTO";
+        brainBadge.textContent =
+          bm === "local_llm"
+            ? "LOCAL"
+            : bm === "gemini"
+            ? "GEMINI"
+            : bm === "rules"
+            ? "RULES"
+            : bm === "cli_planner"
+            ? "CLI"
+            : "AUTO";
         brainBadge.className = `consent-status ${bm === "rules" ? "off" : "on"}`;
+      }
+      const brainLocalMeta = $("brainLocalMeta");
+      const brainToggleBtn = $("brainLocalToggleBtn");
+      const b2 = state.tooling?.brain2 || null;
+      if (brainLocalMeta && b2) {
+        const models = b2.models || [];
+        if (b2.running) {
+          const activeModel = models.find((m) => m.id === b2.activeModelId);
+          brainLocalMeta.textContent = `Running ${b2.activeModelId || "Brain 2.0"}${activeModel?.sizeMb ? ` (${activeModel.sizeMb} MB)` : ""} on 127.0.0.1`;
+        } else if (models.length) {
+          brainLocalMeta.textContent = `Ready locally: ${models[0].name} (${models[0].sizeMb} MB) · ${b2.hardware?.recommendedQuantNote || ""}`;
+        } else if (b2.ollamaDetected) {
+          brainLocalMeta.textContent = `Local Ollama detected (${(b2.ollamaModels || []).slice(0, 2).join(", ") || "ready"})`;
+        } else {
+          brainLocalMeta.textContent = b2.llamaServerAvailable
+            ? "llama-server ready — place compressed GGUF in .coedit/models/ to run Brain 2.0 locally."
+            : "No local Brain 2.0 GGUF loaded — using Gemini Flash / built-in playbook cleanly.";
+        }
+        if (brainToggleBtn) {
+          if (b2.running || models.length > 0) {
+            brainToggleBtn.hidden = false;
+            brainToggleBtn.textContent = b2.running ? "Stop Brain" : "Start Brain";
+            brainToggleBtn.dataset.brainAction = b2.running ? "stop" : "start";
+            brainToggleBtn.dataset.modelId = models[0]?.id || b2.activeModelId || "";
+          } else {
+            brainToggleBtn.hidden = true;
+          }
+        }
       }
       renderEngineConfig();
       const wp = state.tooling?.coeditRoot || state.tooling?.profile?.coeditRoot;
@@ -1077,6 +1116,54 @@ function consentCalloutHtml(c) {
   </div>`;
 }
 
+function renderBrainInteractiveCard(rawKey, card, cardRole = "clarify") {
+  if (!card || !Array.isArray(card.fields) || !card.fields.length) return "";
+  const cardKey = String(rawKey || "card");
+  const draft = (state.brainCardDraft && state.brainCardDraft[cardKey]) || {};
+  const fieldsHtml = card.fields
+    .map((f) => {
+      const fId = String(f.id || "choice");
+      const kind = f.kind === "multi" || f.kind === "text" ? f.kind : "chips";
+      if (kind === "text") {
+        const val = typeof draft[fId] === "string" ? draft[fId] : "";
+        return `<div>
+          <div class="intake-field-label">${esc(f.label || "Details")}</div>
+          <div class="plan-tweak-row" style="margin-top:0">
+            <input type="text" data-brain-card-text="${esc(cardKey)}" data-field="${esc(fId)}" value="${esc(val)}" placeholder="Type a short answer…" />
+          </div>
+        </div>`;
+      }
+      const selected = draft[fId];
+      const optsHtml = (f.options || [])
+        .map((o) => {
+          const val = String(o.value || o.label || "");
+          const isActive =
+            kind === "multi"
+              ? Array.isArray(selected) && selected.includes(val)
+              : selected === val;
+          const attr = kind === "multi" ? "data-brain-card-multi" : "data-brain-card-chip";
+          return `<button type="button" class="intake-chip${isActive ? " active" : ""}" ${attr}="${esc(cardKey)}" data-field="${esc(fId)}" data-val="${esc(val)}" data-label="${esc(o.label || val)}">${esc(o.label || val)}</button>`;
+        })
+        .join("");
+      return `<div>
+        <div class="intake-field-label">${esc(f.label || "Choose option")}</div>
+        <div class="intake-chip-row">${optsHtml}</div>
+      </div>`;
+    })
+    .join("");
+  const eyebrow = cardRole === "next" ? "SUGGESTED NEXT STEP" : "QUICK CHOICES";
+  return `<section class="gate-card" data-brain-card="${esc(cardKey)}" style="margin-top:10px" role="region" aria-label="${esc(card.title || "Quick choices")}">
+    <div class="gate-head">
+      <span class="gate-eyebrow">${icon("sparkle", 14)} ${eyebrow}</span>
+    </div>
+    <h4 class="gate-title">${esc(card.title || "Quick choices")}</h4>
+    <div class="intake-fields">${fieldsHtml}</div>
+    <div class="gate-actions">
+      <button type="button" class="btn btn-primary btn-sm" data-brain-card-submit="${esc(cardKey)}">Continue</button>
+    </div>
+  </section>`;
+}
+
 function messageBlockHtml(m) {
   const role = m.role === "user" ? "user" : "assistant";
   const label = role === "user" ? "You" : "CoEdit";
@@ -1104,10 +1191,35 @@ function messageBlockHtml(m) {
       </div>`;
     }
   }
+  const displayContent = role === "assistant" && m.brainSummary ? m.brainSummary : m.content || "";
   const body =
     role === "user"
       ? `<div class="msg-body">${esc(m.content || "").replaceAll("\n", "<br>")}</div>`
-      : `<div class="msg-body">${renderMarkdown(m.content || "")}</div>`;
+      : `<div class="msg-body">${renderMarkdown(displayContent)}</div>`;
+  const clarifyHtml =
+    role === "assistant" && Array.isArray(m.clarifyChoices) && m.clarifyChoices.length
+      ? `<div class="brain-choice-row">${m.clarifyChoices
+          .map((c) => `<button type="button" class="intake-chip" data-brain-choice="${esc(c)}">${esc(c)}</button>`)
+          .join("")}</div>`
+      : "";
+  const cardHtml =
+    role === "assistant" && m.brainCard
+      ? renderBrainInteractiveCard(m.id || m.ts || "card", m.brainCard, "clarify")
+      : clarifyHtml;
+  const nextHtml =
+    role === "assistant" && Array.isArray(m.nextChoices) && m.nextChoices.length
+      ? `<div class="brain-choice-row">${m.nextChoices
+          .map((c) => `<button type="button" class="btn btn-ghost btn-sm" data-brain-next="${esc(c)}">${esc(c)}</button>`)
+          .join("")}</div>`
+      : "";
+  const followCardHtml =
+    role === "assistant" && m.nextCard
+      ? renderBrainInteractiveCard(`${m.id || m.ts || "next"}-next`, m.nextCard, "next")
+      : nextHtml;
+  const rawHtml =
+    role === "assistant" && m.rawContent && m.rawContent !== displayContent
+      ? `<details class="agent-raw-disclosure"><summary>Show agent details</summary><pre class="agent-raw-pre">${esc(m.rawContent)}</pre></details>`
+      : "";
   const statusHtml =
     m.status === "error" && !m.content
       ? `<div class="callout danger"><span class="callout-icon">${icon("alert-circle", 16)}</span><div class="callout-content"><span class="callout-label">DANGER</span><div class="callout-text">This turn ended with an error.</div></div></div>`
@@ -1123,6 +1235,9 @@ function messageBlockHtml(m) {
     ${attHtml}
     ${toolsHtml}
     ${body}
+    ${cardHtml}
+    ${followCardHtml}
+    ${rawHtml}
     ${statusHtml}
   </article>`;
 }
@@ -1221,6 +1336,7 @@ function resetLiveStreamCaches() {
   }
   state.liveMdCache = { committedPrefix: "", blockTexts: [], tailText: "" };
   state.liveRenderCache = { calloutsKey: "", activityKey: "", eyebrowText: "", toolsStates: new Map() };
+  state.streamingThinking = null;
 }
 
 function splitTailWithCommittedBoundaries(tail) {
@@ -1506,12 +1622,32 @@ function planCardHtml(proj) {
         <input type="text" id="planTweakInput" placeholder="Tweak this plan (e.g. punchier hook, shorter, darker)…" />
         <button type="button" class="btn btn-secondary btn-sm" data-plan-tweak="1">Tweak</button>
       </div>`;
+  const presetBar =
+    plan.templateMeta?.templateId
+      ? `<div class="plan-preset-row">
+          <span class="intake-field-label" style="margin:0">Template: ${esc(plan.templateMeta.templateLabel || plan.templateMeta.templateId)}</span>
+          <div class="intake-chip-row">
+            ${[
+              ["kinetic-dark", "Kinetic Dark"],
+              ["clean-editorial", "Clean Editorial"],
+              ["warm-gold", "Warm Gold"],
+              ["neon-launch", "Punchy Coral"],
+            ]
+              .map(
+                ([pid, plabel]) =>
+                  `<button type="button" class="intake-chip${plan.templateMeta?.presetId === pid ? " active" : ""}" data-plan-preset="${pid}">${plabel}</button>`
+              )
+              .join("")}
+          </div>
+        </div>`
+      : "";
   return `<section class="gate-card" role="region" aria-label="Project plan and script">
     <div class="gate-head">
       <span class="gate-eyebrow">${icon("layers", 14)} PLAN &amp; SCRIPT</span>
       <span class="gate-ts">${esc(routeLabel)}</span>
     </div>
     <h3 class="gate-title">${esc(plan.title || proj.title || "Execution plan")}</h3>
+    ${presetBar}
     ${bodyHtml}
     ${plan.brainNote ? `<div class="brain-note">${esc(plan.brainNote)}</div>` : ""}
     <div class="gate-foot">
@@ -1597,9 +1733,10 @@ function renderActiveStage(forceScroll = false) {
     const mKey = m.id || `idx-${idx}`;
     const toolsCount = Array.isArray(m.tools) ? m.tools.length : 0;
     const attCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
+    const choiceSig = `${(m.clarifyChoices || []).length}:${(m.nextChoices || []).length}:${m.brainCard ? m.brainCard.fields?.length || 1 : 0}:${m.nextCard ? m.nextCard.fields?.length || 1 : 0}:${m.rawContent ? 1 : 0}`;
     items.push({
       key: `msg:${mKey}`,
-      renderKey: `${mKey}:${m.status || ""}:${String(m.content || "").length}:${toolsCount}:${attCount}:${showMode}`,
+      renderKey: `${mKey}:${m.status || ""}:${String(m.content || "").length}:${toolsCount}:${attCount}:${showMode}:${choiceSig}`,
       render: () => messageBlockHtml(m),
     });
   }
@@ -1817,19 +1954,41 @@ function renderLiveBlock() {
 
   const actHost = root.querySelector("[data-live-activity]");
   if (actHost) {
-    if (!state.showThinking && (state.busy || state.streamingTools.length > 0 || state.streamingText)) {
+    const bt = state.streamingThinking;
+    const elapsed = state.busyStartedAt ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000)) : 0;
+    if (state.showThinking && (bt || state.busy || state.streamingTools.length > 0)) {
+      const thinkTitle = bt?.thinkingTitle || (state.busy ? "Thinking through your edit" : "Finished step review");
+      const thinkSteps = Array.isArray(bt?.steps) && bt.steps.length ? bt.steps : ["Reviewing request and project files", "Selecting CoEdit skills and tools"];
+      const thinkWhy = bt?.why || latestReasonLine() || "Picking the cleanest tools and layout rules before exporting.";
+      const actKey = `detail:${state.busy ? 1 : 0}:${thinkTitle}:${thinkSteps.join("|")}:${thinkWhy}:${elapsed}`;
+      if (state.liveRenderCache.activityKey !== actKey) {
+        actHost.innerHTML = `<div class="thinking-activity thinking-expanded" role="status">
+          <span class="ta-icon">${state.busy ? `<span class="spinner"></span>` : icon("cpu", 14)}</span>
+          <div class="ta-body">
+            <div class="ta-title">
+              <span>${esc(thinkTitle)}</span>
+              ${state.busy ? `<span class="ta-meta">${elapsed}s</span>` : ""}
+            </div>
+            <ul class="ta-steps">${thinkSteps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+            <div class="ta-why">${esc(thinkWhy)}</div>
+          </div>
+        </div>`;
+        state.liveRenderCache.activityKey = actKey;
+      }
+    } else if (!state.showThinking && (state.busy || state.streamingTools.length > 0 || state.streamingText)) {
       const activeTool = [...state.streamingTools].reverse().find((t) => toolSummary(t) === "active");
       const lastTool = [...state.streamingTools].reverse()[0];
-      const elapsed = state.busyStartedAt ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000)) : 0;
       const title = state.busy ? (state.streamingText ? "Thinking" : "Working") : "Worked through the steps";
-      const task = activeTool
-        ? `Running ${activeTool.name || "a step"}`
+      const task = bt?.pulse
+        ? bt.pulse
+        : activeTool
+        ? `Working through ${prettyToolLabel(activeTool.name)}`
         : state.busy
         ? state.busyStatus && state.busyStatus !== "Working…"
           ? state.busyStatus
           : "Working through the next step"
         : "All steps finished";
-      const reason = latestReasonLine();
+      const reason = bt?.why || latestReasonLine();
       const stepsLabel = state.streamingTools.length ? `${state.streamingTools.length} step${state.streamingTools.length === 1 ? "" : "s"}` : "";
       const meta = [stepsLabel, state.busy ? `${elapsed}s` : ""].filter(Boolean).join(" · ");
       const actKey = `${state.busy ? 1 : 0}:${title}:${task}:${reason}:${meta}:${lastTool?.name || ""}`;
@@ -3026,10 +3185,41 @@ async function sendCurrentPrompt() {
 
     const driver = $("cliDriverSelect").value;
     const driverCfg = getDriverCliSettings(driver);
+    const brainMode = $("brainModeSelect")?.value || state.tooling?.profile?.brainMode || "auto";
+    const b2 = state.tooling?.brain2 || {};
+    const brainModelReady =
+      brainMode !== "rules" &&
+      (Boolean(b2.running) || Boolean(b2.models?.length) || Boolean(b2.ollamaDetected) || brainMode === "local_llm" || brainMode === "gemini");
     const isFreshBrainStart = Boolean(newlyCreatedProject) && !wasBusy && !isSteering && Boolean(rawText);
     if (isFreshBrainStart) {
       state.intakeDraftAnswers = {};
       state.planEditOpen = false;
+      if (brainModelReady) {
+        state.busyStatus = "CoEdit Brain reading your request…";
+        updateBusyUI();
+        try {
+          const turnRes = await state.client.sendBrainTurn(slug, {
+            prompt: rawText,
+            attachments: attachmentMeta,
+            driver,
+            model: driverCfg.model || "",
+            effort: driverCfg.effort || "",
+            fromFreshTurn: true,
+          });
+          if (turnRes?.ok) {
+            if (["clarify", "fast_preset", "plan", "tool_direct"].includes(turnRes.mode)) {
+              state.busy = false;
+              updateBusyUI();
+            }
+            await refreshActiveDetail({
+              preserveStreaming: !["clarify", "fast_preset", "plan", "tool_direct"].includes(turnRes.mode),
+            });
+            return;
+          }
+        } catch {
+          // Fall through cleanly to legacy intake/CLI path if Brain turn isn't available.
+        }
+      }
       state.busyStatus = "Inspecting request & media…";
       updateBusyUI();
       try {
@@ -3048,6 +3238,34 @@ async function sendCurrentPrompt() {
         }
       } catch {
         // Fall through cleanly to normal CLI chat if Brain intake isn't available.
+      }
+    }
+    const useBrainClarifyFollowup =
+      !newlyCreatedProject &&
+      !wasBusy &&
+      !isSteering &&
+      Boolean(rawText) &&
+      !attachmentMeta.length &&
+      Boolean(state.activeProject?.brainState?.open_question) &&
+      $("brainModeSelect")?.value !== "rules";
+    if (useBrainClarifyFollowup) {
+      state.busyStatus = "Understanding your reply…";
+      updateBusyUI();
+      try {
+        const turnRes = await state.client.sendBrainTurn(slug, {
+          prompt: rawText,
+          driver,
+          model: driverCfg.model || "",
+          effort: driverCfg.effort || "",
+        });
+        if (turnRes?.mode === "clarify" || turnRes?.mode === "fast_preset") {
+          state.busy = false;
+          updateBusyUI();
+        }
+        await refreshActiveDetail({ preserveStreaming: true });
+        return;
+      } catch {
+        // Fall through cleanly to standard chat dispatch
       }
     }
     const chatPromise = state.client
@@ -3582,12 +3800,38 @@ function wireEvents() {
       if (state.tooling?.profile) state.tooling.profile.brainMode = brainMode;
       const badge = $("brainModeBadge");
       if (badge) {
-        badge.textContent = brainMode === "gemini" ? "GEMINI" : brainMode === "rules" ? "RULES" : brainMode === "cli_planner" ? "CLI" : "AUTO";
+        badge.textContent =
+          brainMode === "local_llm"
+            ? "LOCAL"
+            : brainMode === "gemini"
+            ? "GEMINI"
+            : brainMode === "rules"
+            ? "RULES"
+            : brainMode === "cli_planner"
+            ? "CLI"
+            : "AUTO";
         badge.className = `consent-status ${brainMode === "rules" ? "off" : "on"}`;
       }
-      showToast("good", "CoEdit Brain mode updated.");
+      showToast("good", `CoEdit Brain set to ${brainMode.replace("_", " ")}.`);
     } catch (err) {
       showToast("danger", err?.message || "Could not save Brain mode.");
+    }
+  });
+  $("brainLocalToggleBtn")?.addEventListener("click", async () => {
+    const btn = $("brainLocalToggleBtn");
+    if (!state.client || !btn) return;
+    const action = btn.dataset.brainAction || "start";
+    const modelId = btn.dataset.modelId || "";
+    btn.disabled = true;
+    try {
+      const res = await state.client.controlBrainModel(action, { modelId });
+      if (!res?.ok) throw new Error(res?.error || "Could not update Local Brain.");
+      await refreshTooling();
+      showToast("good", action === "stop" ? "Local Brain stopped." : "Local Brain 2.0 ready.");
+    } catch (err) {
+      showToast("danger", err?.message || "Local Brain update failed.");
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -4167,6 +4411,153 @@ function wireEvents() {
       }
       return;
     }
+    const planPresetBtn = ev.target.closest("[data-plan-preset]");
+    if (planPresetBtn && state.activeSlug) {
+      const presetId = planPresetBtn.dataset.planPreset || "";
+      if (!presetId) return;
+      planPresetBtn.disabled = true;
+      try {
+        await state.client.editPlan(state.activeSlug, { presetId });
+        await refreshActiveDetail({ preserveStreaming: false });
+        showToast("good", `Theme preset updated to ${presetId}.`);
+      } catch (err) {
+        showToast("danger", err?.message || "Could not update preset.");
+      }
+      return;
+    }
+    const cardChipBtn = ev.target.closest("[data-brain-card-chip]");
+    if (cardChipBtn) {
+      const cardKey = cardChipBtn.dataset.brainCardChip;
+      const fieldId = cardChipBtn.dataset.field;
+      const val = cardChipBtn.dataset.val;
+      if (cardKey && fieldId) {
+        const cardEl = cardChipBtn.closest("[data-brain-card]");
+        if (cardEl) {
+          for (const sibling of cardEl.querySelectorAll(`[data-brain-card-chip][data-field="${CSS.escape(fieldId)}"]`)) {
+            sibling.classList.toggle("active", sibling === cardChipBtn);
+          }
+        }
+        state.brainCardDraft[cardKey] = { ...(state.brainCardDraft[cardKey] || {}), [fieldId]: val };
+      }
+      return;
+    }
+    const cardMultiBtn = ev.target.closest("[data-brain-card-multi]");
+    if (cardMultiBtn) {
+      const cardKey = cardMultiBtn.dataset.brainCardMulti;
+      const fieldId = cardMultiBtn.dataset.field;
+      const val = cardMultiBtn.dataset.val;
+      if (cardKey && fieldId) {
+        const prevDraft = state.brainCardDraft[cardKey] || {};
+        const prevArr = Array.isArray(prevDraft[fieldId]) ? [...prevDraft[fieldId]] : [];
+        const idx = prevArr.indexOf(val);
+        if (idx >= 0) prevArr.splice(idx, 1);
+        else prevArr.push(val);
+        cardMultiBtn.classList.toggle("active", idx < 0);
+        state.brainCardDraft[cardKey] = { ...prevDraft, [fieldId]: prevArr };
+      }
+      return;
+    }
+    const cardSubmitBtn = ev.target.closest("[data-brain-card-submit]");
+    if (cardSubmitBtn && state.activeSlug) {
+      const cardKey = cardSubmitBtn.dataset.brainCardSubmit || "card";
+      const cardEl = cardSubmitBtn.closest("[data-brain-card]");
+      const draft = { ...(state.brainCardDraft[cardKey] || {}) };
+      if (cardEl) {
+        for (const inp of cardEl.querySelectorAll("[data-brain-card-text]")) {
+          const fId = inp.dataset.field;
+          const v = String(inp.value || "").trim();
+          if (fId && v) draft[fId] = v;
+        }
+      }
+      const entries = Object.entries(draft).filter(([, v]) =>
+        Array.isArray(v) ? v.length > 0 : String(v || "").trim().length > 0
+      );
+      if (!entries.length) {
+        showToast("info", "Pick an option or enter a short answer first.");
+        return;
+      }
+      cardSubmitBtn.disabled = true;
+      const summaryParts = entries.map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
+      const driver = $("cliDriverSelect")?.value || "agy";
+      const cfg = getDriverCliSettings(driver);
+      state.busy = true;
+      state.busyStartedAt = Date.now();
+      state.busyStatus = "CoEdit Brain applying your choices…";
+      updateBusyUI();
+      try {
+        const res = await state.client.sendBrainTurn(state.activeSlug, {
+          prompt: summaryParts.join("; "),
+          cardSelections: draft,
+          driver,
+          model: cfg.model || "",
+          effort: cfg.effort || "",
+          fromFreshTurn: true,
+        });
+        delete state.brainCardDraft[cardKey];
+        if (["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode)) {
+          state.busy = false;
+          updateBusyUI();
+        }
+        await refreshActiveDetail({
+          preserveStreaming: !["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode),
+        });
+      } catch (err) {
+        if (cardSubmitBtn.isConnected) cardSubmitBtn.disabled = false;
+        state.busy = false;
+        updateBusyUI();
+        showToast("danger", err?.message || "Could not send card choices.");
+      }
+      return;
+    }
+    const brainChoiceBtn = ev.target.closest("[data-brain-choice]");
+    if (brainChoiceBtn && state.activeSlug) {
+      const choiceText = brainChoiceBtn.dataset.brainChoice || "";
+      if (!choiceText) return;
+      brainChoiceBtn.disabled = true;
+      const driver = $("cliDriverSelect")?.value || "agy";
+      const cfg = getDriverCliSettings(driver);
+      state.busy = true;
+      state.busyStartedAt = Date.now();
+      state.busyStatus = "Understanding your choice…";
+      updateBusyUI();
+      try {
+        const res = await state.client.sendBrainTurn(state.activeSlug, {
+          prompt: choiceText,
+          driver,
+          model: cfg.model || "",
+          effort: cfg.effort || "",
+          fromFreshTurn: !state.activeProject?.plan,
+        });
+        if (["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode)) {
+          state.busy = false;
+          updateBusyUI();
+        }
+        await refreshActiveDetail({
+          preserveStreaming: !["clarify", "fast_preset", "plan", "tool_direct"].includes(res?.mode),
+        });
+      } catch (err) {
+        state.busy = false;
+        updateBusyUI();
+        showToast("danger", err?.message || "Could not send choice.");
+      }
+      return;
+    }
+    const brainNextBtn = ev.target.closest("[data-brain-next]");
+    if (brainNextBtn && state.activeSlug) {
+      const label = brainNextBtn.dataset.brainNext || "";
+      if (/^approve/i.test(label) && state.activeProject?.state?.phase === "preview_pending") {
+        await approveCheckpoint("midway_preview", true);
+        return;
+      }
+      const input = $("promptInput");
+      if (input) {
+        input.value = label;
+        autoGrowInput();
+        updateSendEnabled();
+        input.focus();
+      }
+      return;
+    }
     const planTweakBtn = ev.target.closest("[data-plan-tweak]");
     if (planTweakBtn && state.activeSlug) {
       const instruction = String($("planTweakInput")?.value || "").trim();
@@ -4306,6 +4697,24 @@ function wireEvents() {
     if (openBtn && window.coeditDesktop?.openPath) {
       window.coeditDesktop.openPath(openBtn.dataset.openPath);
     }
+  });
+  $("messageList").addEventListener("input", (ev) => {
+    const inp = ev.target.closest("[data-brain-card-text]");
+    if (!inp) return;
+    const cardKey = inp.dataset.brainCardText;
+    const fieldId = inp.dataset.field;
+    if (cardKey && fieldId) {
+      state.brainCardDraft[cardKey] = { ...(state.brainCardDraft[cardKey] || {}), [fieldId]: inp.value };
+    }
+  });
+  $("messageList").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    const inp = ev.target.closest("[data-brain-card-text]");
+    if (!inp) return;
+    ev.preventDefault();
+    const cardEl = inp.closest("[data-brain-card]");
+    const submitBtn = cardEl?.querySelector("[data-brain-card-submit]");
+    submitBtn?.click();
   });
 
   // stage scroll follow
@@ -4465,7 +4874,16 @@ function registerRealtimeHandlers() {
   client.on("agent.delta", (d) => {
     if (d.slug !== state.activeSlug) return;
     state.streamingText += d.textDelta || "";
-    if (state.busy) state.busyStatus = "Writing…";
+    if (state.busy) state.busyStatus = state.streamingThinking?.pulse || "Writing…";
+    scheduleLiveRender();
+  });
+  client.on("brain.thinking", (d) => {
+    if (d.slug !== state.activeSlug) return;
+    state.streamingThinking = d;
+    if (state.busy && d.pulse) {
+      state.busyStatus = d.pulse;
+      updateBusyLabel();
+    }
     scheduleLiveRender();
   });
   client.on("agent.tool", (d) => {

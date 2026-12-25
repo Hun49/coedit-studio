@@ -557,10 +557,11 @@ export async function getProjectDetail(coeditRoot, slug) {
   const intakePath = safeFsPath(projDir, "intake.json");
   const planPath = safeFsPath(projDir, "plan.json");
   const packetPath = safeFsPath(projDir, "execution_packet.json");
+  const brainStatePath = safeFsPath(projDir, "brain_state.json");
   const messagesPath = safeFsPath(projDir, "messages.json");
   const qaReportPath = safeFsPath(projDir, "qa-report.md");
   if (!pjsonPath || !messagesPath) return null;
-  const [state, brief, intake, plan, executionPacket, messagesDoc, qaReport, inputs, working, preview, outputs] = await Promise.all([
+  const [state, brief, intake, plan, executionPacket, brainState, messagesDoc, qaReport, inputs, working, preview, outputs] = await Promise.all([
     readJsonFileAsync(pjsonPath, {
       slug,
       title: slug,
@@ -571,6 +572,7 @@ export async function getProjectDetail(coeditRoot, slug) {
     intakePath ? readJsonFileAsync(intakePath, null) : Promise.resolve(null),
     planPath ? readJsonFileAsync(planPath, null) : Promise.resolve(null),
     packetPath ? readJsonFileAsync(packetPath, null) : Promise.resolve(null),
+    brainStatePath ? readJsonFileAsync(brainStatePath, null) : Promise.resolve(null),
     readJsonFileAsync(messagesPath, { slug, messages: [] }),
     qaReportPath ? readFile(qaReportPath, "utf8").catch(() => "") : Promise.resolve(""),
     listBucketFilesAsync(projDir, "inputs"),
@@ -588,6 +590,7 @@ export async function getProjectDetail(coeditRoot, slug) {
     intake,
     plan,
     executionPacket,
+    brainState,
     qaReport,
     messages: Array.isArray(messagesDoc.messages) ? messagesDoc.messages : [],
     files: {
@@ -662,6 +665,17 @@ export function appendProjectMessage(coeditRoot, slug, message) {
       tools: Array.isArray(message.tools) ? message.tools : [],
       subagents: Array.isArray(message.subagents) ? message.subagents : [],
       callout: message.callout || null,
+      ...(message.rawContent ? { rawContent: String(message.rawContent) } : {}),
+      ...(message.brainSummary ? { brainSummary: String(message.brainSummary) } : {}),
+      ...(message.brainReplyTemplate ? { brainReplyTemplate: String(message.brainReplyTemplate) } : {}),
+      ...(Array.isArray(message.nextChoices) && message.nextChoices.length ? { nextChoices: message.nextChoices } : {}),
+      ...(message.nextCard && typeof message.nextCard === "object" ? { nextCard: message.nextCard } : {}),
+      ...(message.agentJson ? { agentJson: message.agentJson } : {}),
+      ...(message.clarifyQuestion ? { clarifyQuestion: String(message.clarifyQuestion) } : {}),
+      ...(Array.isArray(message.clarifyChoices) && message.clarifyChoices.length ? { clarifyChoices: message.clarifyChoices } : {}),
+      ...(message.brainCard && typeof message.brainCard === "object" ? { brainCard: message.brainCard } : {}),
+      ...(message.brainAction ? { brainAction: String(message.brainAction) } : {}),
+      ...(message.brainWorkflow ? { brainWorkflow: String(message.brainWorkflow) } : {}),
       status: message.status || "done",
       createdAtMs: message.createdAtMs || Date.now(),
     };

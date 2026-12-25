@@ -1,0 +1,1358 @@
+{
+  "version": "2.1.0",
+  "models": {
+    "candidates": [
+      {
+        "id": "gemma3_270m_qat",
+        "hf_repo": "unsloth/gemma-3-270m-it-qat",
+        "fallback_repo": "google/gemma-3-270m-it",
+        "chat_template": "gemma",
+        "enable_thinking": null
+      },
+      {
+        "id": "qwen2_5_0_5b",
+        "hf_repo": "Qwen/Qwen2.5-0.5B-Instruct",
+        "fallback_repo": "unsloth/Qwen2.5-0.5B-Instruct",
+        "chat_template": "qwen",
+        "enable_thinking": null
+      },
+      {
+        "id": "qwen3_0_6b",
+        "hf_repo": "Qwen/Qwen3-0.6B",
+        "fallback_repo": "unsloth/Qwen3-0.6B",
+        "chat_template": "qwen3",
+        "enable_thinking": false
+      }
+    ],
+    "llama_cpp_chat_kwargs": {
+      "enable_thinking": false
+    }
+  },
+  "closed_actions": [
+    "ask_user",
+    "run_preset_recipe",
+    "dispatch_agent",
+    "steer_agent",
+    "control_app",
+    "handoff_raw"
+  ],
+  "workflows": [
+    "ai_video",
+    "video_edit",
+    "motion_graphics",
+    "animation_edit",
+    "image_thumbnail",
+    "three_d",
+    "pc_app_control",
+    "other"
+  ],
+  "reply_templates": [
+    "success_preview",
+    "success_final",
+    "error_explain",
+    "need_user_input",
+    "custom"
+  ],
+  "skills": [
+    "ai-music-and-sound",
+    "ai-video",
+    "ai-voiceover",
+    "banner-design",
+    "blender-motion-state-inspection",
+    "brand",
+    "brand-guidelines",
+    "brand-profile",
+    "capcut",
+    "captions-and-clipping",
+    "carousel-writer",
+    "chrome-devtools",
+    "coedit-adobe-suite",
+    "coedit-blender-studio",
+    "coedit-browser-control",
+    "coedit-capcut-bridge",
+    "coedit-directing-craft",
+    "coedit-genai-media",
+    "coedit-image-design",
+    "coedit-mcp-factory",
+    "coedit-media-ffmpeg",
+    "coedit-motion-graphics",
+    "coedit-multisource-production",
+    "coedit-pc-control",
+    "coedit-preflight",
+    "coedit-prompt-compiler",
+    "coedit-remotion-motion",
+    "coedit-roblox-content",
+    "coedit-stickman-studio",
+    "coedit-subagent-directing",
+    "coedit-ui-graphic-design",
+    "coedit-vision-director",
+    "coedit-visual-qa",
+    "computer-vision-opencv",
+    "davinci-resolve",
+    "design",
+    "design-and-templates",
+    "design-system",
+    "find-skills",
+    "frontend-design",
+    "gemini-api-cli",
+    "gemini-api-dev",
+    "gemini-omni-flash-api",
+    "hook-writer",
+    "linux-at-spi2",
+    "macos-accessibility",
+    "mcp-builder",
+    "nano-banana",
+    "nanobanana-prompting",
+    "omni-prompting",
+    "playwright-cli",
+    "product-launch-motion",
+    "reverse-engineer-anything",
+    "short-form-video-script",
+    "slides",
+    "thumbnail-design",
+    "veo-3",
+    "voice-builder",
+    "winapp-ui-automation",
+    "windows-ui-automation"
+  ],
+  "tools": [
+    "acquire_ui_lock",
+    "after_effects_build_comp",
+    "analyze_audio_beats",
+    "animate_camera_move",
+    "apply_captions_and_look",
+    "auto_cut_to_beats",
+    "batch_generate_assets",
+    "capture_window_and_diff",
+    "check_task_requirements",
+    "click_element",
+    "coedit_preflight_check",
+    "create_illustrator_svg",
+    "create_or_update_draft",
+    "create_storyboard_sheet",
+    "create_thumbnail_or_poster",
+    "discover_adobe_apps",
+    "discover_blender",
+    "discover_capcut_install",
+    "discover_installed_apps",
+    "discover_resolve",
+    "export_timeline_interchange",
+    "extract_contact_sheet",
+    "extract_cut_frames",
+    "focus_window",
+    "genai_status",
+    "generate_image_gemini",
+    "generate_speech_gemini",
+    "generate_video_gemini",
+    "get_consent_status",
+    "get_project_state",
+    "get_resolve_project_state",
+    "get_ui_lock_status",
+    "import_and_build_timeline",
+    "import_asset_and_frame",
+    "init_creative_project",
+    "inspect_audio_qc",
+    "inspect_browser_capabilities",
+    "inspect_capability_catalog",
+    "inspect_capcut_draft",
+    "inspect_image_metrics",
+    "inspect_ui_tree",
+    "inspect_video_qc",
+    "install_official_bridge",
+    "list_capability_requests",
+    "list_creative_projects",
+    "list_windows",
+    "mix_audio_duck_normalize",
+    "photoshop_build_poster",
+    "probe_app_surface",
+    "probe_media",
+    "record_user_consent",
+    "release_ui_lock",
+    "render_after_effects_comp",
+    "render_audio_waveform_png",
+    "render_blender_final",
+    "render_blender_preview",
+    "render_html_motion_frames",
+    "request_capability_install",
+    "reset_project_for_revision",
+    "run_blender_script",
+    "run_extendscript",
+    "save_creative_brief",
+    "scaffold_and_register_mcp",
+    "send_hotkey",
+    "stage_and_render_preview",
+    "stage_product_studio",
+    "start_video_jobs",
+    "sync_adobe_ui",
+    "sync_with_capcut_ui",
+    "transcribe_captions",
+    "trim_concat_and_reframe",
+    "type_text",
+    "update_project_checkpoint",
+    "wait_for_video_jobs"
+  ],
+  "tool_signatures": {
+    "acquire_ui_lock": [
+      "app_name",
+      "workflow_id",
+      "ttl_sec"
+    ],
+    "after_effects_build_comp": [
+      "comp_name",
+      "output_aep",
+      "headline_text",
+      "width",
+      "height",
+      "duration_sec",
+      "fps",
+      "execute"
+    ],
+    "analyze_audio_beats": [
+      "audio_path",
+      "min_gap_sec",
+      "max_beats"
+    ],
+    "animate_camera_move": [
+      "move_type",
+      "duration_sec",
+      "fps",
+      "radius",
+      "start_angle_deg",
+      "end_angle_deg",
+      "elevation_z",
+      "blend_file",
+      "save_blend_path"
+    ],
+    "apply_captions_and_look": [
+      "video_path",
+      "output_path",
+      "subtitle_path",
+      "look_preset",
+      "quality"
+    ],
+    "auto_cut_to_beats": [
+      "clips",
+      "music_path",
+      "output_path",
+      "target_duration_sec",
+      "width",
+      "height",
+      "fps",
+      "cuts_per_n_beats",
+      "target_profile",
+      "quality"
+    ],
+    "batch_generate_assets": [
+      "tasks",
+      "max_workers"
+    ],
+    "capture_window_and_diff": [
+      "output_png",
+      "window_title",
+      "previous_png"
+    ],
+    "check_task_requirements": [
+      "capabilities"
+    ],
+    "click_element": [
+      "app_name",
+      "element_name",
+      "x",
+      "y",
+      "workflow_id"
+    ],
+    "coedit_preflight_check": [
+      "client",
+      "force_refresh"
+    ],
+    "create_illustrator_svg": [
+      "svg_content",
+      "output_svg"
+    ],
+    "create_or_update_draft": [
+      "draft_name",
+      "clips",
+      "width",
+      "height",
+      "fps",
+      "texts",
+      "audios",
+      "draft_root_override"
+    ],
+    "create_storyboard_sheet": [
+      "panels",
+      "output_png",
+      "title"
+    ],
+    "create_thumbnail_or_poster": [
+      "output_path",
+      "width",
+      "height",
+      "background_image",
+      "bg_color",
+      "title_text",
+      "subtitle_text",
+      "accent_color"
+    ],
+    "discover_adobe_apps": [],
+    "discover_blender": [],
+    "discover_capcut_install": [
+      "draft_root_override"
+    ],
+    "discover_installed_apps": [],
+    "discover_resolve": [],
+    "export_timeline_interchange": [
+      "clips",
+      "output_path",
+      "project_name",
+      "width",
+      "height",
+      "fps",
+      "format"
+    ],
+    "extract_contact_sheet": [
+      "video_path",
+      "output_png",
+      "cols",
+      "rows",
+      "safe_zone_9x16"
+    ],
+    "extract_cut_frames": [
+      "video_path",
+      "output_png",
+      "scene_threshold",
+      "max_frames",
+      "safe_zone_9x16"
+    ],
+    "focus_window": [
+      "app_name",
+      "workflow_id"
+    ],
+    "genai_status": [],
+    "generate_image_gemini": [
+      "prompt",
+      "output_path",
+      "aspect_ratio",
+      "model",
+      "reference_image_path"
+    ],
+    "generate_speech_gemini": [
+      "text",
+      "output_path",
+      "voice_name",
+      "model"
+    ],
+    "generate_video_gemini": [
+      "prompt",
+      "output_path",
+      "model",
+      "aspect_ratio",
+      "image_path",
+      "last_frame_path",
+      "duration_sec",
+      "max_wait_sec"
+    ],
+    "get_consent_status": [],
+    "get_project_state": [
+      "slug"
+    ],
+    "get_resolve_project_state": [],
+    "get_ui_lock_status": [],
+    "import_and_build_timeline": [
+      "timeline_name",
+      "media_paths",
+      "fcpxml_path"
+    ],
+    "import_asset_and_frame": [
+      "asset_path",
+      "blend_file",
+      "target_size",
+      "save_blend_path"
+    ],
+    "init_creative_project": [
+      "slug",
+      "user_prompt"
+    ],
+    "inspect_audio_qc": [
+      "audio_path"
+    ],
+    "inspect_browser_capabilities": [],
+    "inspect_capability_catalog": [
+      "query"
+    ],
+    "inspect_capcut_draft": [
+      "draft_path"
+    ],
+    "inspect_image_metrics": [
+      "image_path"
+    ],
+    "inspect_ui_tree": [
+      "app_name",
+      "max_nodes"
+    ],
+    "inspect_video_qc": [
+      "video_path",
+      "expected_aspect",
+      "contact_sheet_png",
+      "cut_frames_png",
+      "scene_threshold",
+      "max_frames",
+      "cols",
+      "rows",
+      "safe_zone_9x16"
+    ],
+    "install_official_bridge": [
+      "app_name"
+    ],
+    "list_capability_requests": [],
+    "list_creative_projects": [],
+    "list_windows": [],
+    "mix_audio_duck_normalize": [
+      "video_path",
+      "output_path",
+      "music_path",
+      "target_profile",
+      "duck_music_below_dialogue"
+    ],
+    "photoshop_build_poster": [
+      "output_psd",
+      "output_png",
+      "title_text",
+      "subtitle_text",
+      "width",
+      "height",
+      "execute"
+    ],
+    "probe_app_surface": [
+      "app_name_or_path"
+    ],
+    "probe_media": [
+      "media_path"
+    ],
+    "record_user_consent": [
+      "app_name",
+      "granted",
+      "scope",
+      "note"
+    ],
+    "release_ui_lock": [
+      "workflow_id",
+      "force"
+    ],
+    "render_after_effects_comp": [
+      "project_aep",
+      "comp_name",
+      "output_path",
+      "start_frame",
+      "end_frame"
+    ],
+    "render_audio_waveform_png": [
+      "media_path",
+      "output_png",
+      "width",
+      "height"
+    ],
+    "render_blender_final": [
+      "output_path",
+      "bpy_setup_code",
+      "blend_file",
+      "width",
+      "height",
+      "samples",
+      "animation",
+      "engine",
+      "prefer_live"
+    ],
+    "render_blender_preview": [
+      "output_png",
+      "bpy_setup_code",
+      "blend_file",
+      "width",
+      "height",
+      "samples",
+      "engine",
+      "prefer_live"
+    ],
+    "render_html_motion_frames": [
+      "html_path",
+      "output_path",
+      "width",
+      "height",
+      "fps",
+      "duration_sec",
+      "mode",
+      "device_scale_factor",
+      "quality",
+      "parallel_workers"
+    ],
+    "request_capability_install": [
+      "kind",
+      "name",
+      "source",
+      "reason",
+      "destination",
+      "license_note",
+      "origin_slug"
+    ],
+    "reset_project_for_revision": [
+      "slug",
+      "scope",
+      "reason",
+      "archive_previous"
+    ],
+    "run_blender_script": [
+      "bpy_code",
+      "blend_file",
+      "prefer_live"
+    ],
+    "run_extendscript": [
+      "product",
+      "jsx_code",
+      "timeout_sec",
+      "workflow_id"
+    ],
+    "save_creative_brief": [
+      "slug",
+      "plain_english_brief",
+      "technical_spec",
+      "required_capabilities",
+      "approved"
+    ],
+    "scaffold_and_register_mcp": [
+      "app_name",
+      "executable_name",
+      "register_everywhere",
+      "include_ui_sync",
+      "runtime"
+    ],
+    "send_hotkey": [
+      "app_name",
+      "keys",
+      "workflow_id"
+    ],
+    "stage_and_render_preview": [
+      "output_png",
+      "mood",
+      "asset_path",
+      "target_size",
+      "move_type",
+      "duration_sec",
+      "lens_mm",
+      "camera_distance",
+      "width",
+      "height",
+      "samples",
+      "engine",
+      "save_blend_path",
+      "prefer_live"
+    ],
+    "stage_product_studio": [
+      "mood",
+      "lens_mm",
+      "camera_distance",
+      "save_blend_path"
+    ],
+    "start_video_jobs": [
+      "jobs",
+      "max_workers"
+    ],
+    "sync_adobe_ui": [
+      "product",
+      "screenshot_png",
+      "workflow_id"
+    ],
+    "sync_with_capcut_ui": [
+      "action",
+      "draft_name",
+      "element_name",
+      "hotkey",
+      "screenshot_before_png",
+      "screenshot_after_png",
+      "export_dir",
+      "export_timeout_sec",
+      "launch_if_closed",
+      "workflow_id"
+    ],
+    "transcribe_captions": [
+      "media_path",
+      "output_dir",
+      "model_size",
+      "style_preset",
+      "max_words_per_card"
+    ],
+    "trim_concat_and_reframe": [
+      "clips",
+      "output_path",
+      "width",
+      "height",
+      "fps",
+      "audio_path",
+      "quality",
+      "max_workers",
+      "title_text"
+    ],
+    "type_text": [
+      "app_name",
+      "text",
+      "workflow_id"
+    ],
+    "update_project_checkpoint": [
+      "slug",
+      "checkpoint",
+      "approved",
+      "artifact_paths",
+      "notes"
+    ],
+    "wait_for_video_jobs": [
+      "job_ids",
+      "max_wait_sec",
+      "max_workers"
+    ]
+  },
+  "playbook": {
+    "ai_video": {
+      "default_skills": [
+        "coedit-genai-media",
+        "coedit-directing-craft",
+        "coedit-visual-qa"
+      ],
+      "default_tools": [
+        "generate_video_gemini",
+        "generate_speech_gemini",
+        "inspect_video_qc"
+      ],
+      "translation_hints": "Convert 'TikTok/Reels/Shorts' -> 9:16 frame ratio (1080x1920), crisp 2s visual hook, Veo/Omni clip generation + Gemini TTS when narrated."
+    },
+    "video_edit": {
+      "default_skills": [
+        "coedit-media-ffmpeg",
+        "coedit-directing-craft",
+        "coedit-visual-qa"
+      ],
+      "default_tools": [
+        "probe_media",
+        "trim_concat_and_reframe",
+        "apply_captions_and_look",
+        "inspect_video_qc"
+      ],
+      "translation_hints": "Inspect clip dimensions first; translate vertical platforms -> 9:16 (1080x1920) safe zone, baseline H.264/AAC MP4, beat cuts or captions cleanly."
+    },
+    "motion_graphics": {
+      "default_skills": [
+        "coedit-motion-graphics",
+        "coedit-remotion-motion",
+        "coedit-visual-qa"
+      ],
+      "default_tools": [
+        "render_html_motion_frames",
+        "inspect_video_qc"
+      ],
+      "translation_hints": "Use clean kinetic motion templates/HTML springs at 9:16 or 16:9, fast preview 540p@24fps before 1080p@60fps final."
+    },
+    "animation_edit": {
+      "default_skills": [
+        "coedit-stickman-studio",
+        "coedit-roblox-content",
+        "coedit-visual-qa"
+      ],
+      "default_tools": [
+        "generate_speech_gemini",
+        "render_html_motion_frames",
+        "inspect_video_qc"
+      ],
+      "translation_hints": "Select stickman whiteboard/action vs Roblox R6/R15 workflow depending on character/scene cues."
+    },
+    "image_thumbnail": {
+      "default_skills": [
+        "thumbnail-design",
+        "coedit-image-design",
+        "coedit-visual-qa"
+      ],
+      "default_tools": [
+        "create_thumbnail_or_poster",
+        "generate_image_gemini",
+        "inspect_image_metrics"
+      ],
+      "translation_hints": "YouTube thumbnail -> 16:9 (1280x720) 2-4 word focal hook; banner -> 2560x1440 TV/mobile safe center; poster/feed -> 4:5 or 1:1."
+    },
+    "three_d": {
+      "default_skills": [
+        "coedit-blender-studio",
+        "coedit-directing-craft",
+        "coedit-visual-qa"
+      ],
+      "default_tools": [
+        "discover_blender",
+        "stage_product_studio",
+        "render_blender_preview",
+        "render_blender_final"
+      ],
+      "translation_hints": "Stage lighting/cyclorama first, fast viewport preview render before final samples."
+    },
+    "pc_app_control": {
+      "default_skills": [
+        "coedit-capcut-bridge",
+        "coedit-adobe-suite",
+        "coedit-pc-control"
+      ],
+      "default_tools": [
+        "discover_installed_apps",
+        "get_consent_status",
+        "inspect_video_qc"
+      ],
+      "translation_hints": "Verify app availability and user consent before any desktop UI/draft action; coordinate single GUI lock."
+    },
+    "other": {
+      "default_skills": [
+        "coedit-vision-director",
+        "coedit-visual-qa"
+      ],
+      "default_tools": [
+        "coedit_preflight_check",
+        "inspect_video_qc"
+      ],
+      "translation_hints": "Clarify ambiguity with 1 short plain question or pass cleanly to CLI agent via handoff_raw."
+    }
+  },
+  "task_schemas": {
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "workflow",
+        "skills",
+        "tools",
+        "clarify_question",
+        "choices",
+        "agent_brief"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "ask_user",
+            "run_preset_recipe",
+            "dispatch_agent",
+            "steer_agent",
+            "control_app",
+            "handoff_raw"
+          ]
+        },
+        "workflow": {
+          "type": "string",
+          "enum": [
+            "ai_video",
+            "video_edit",
+            "motion_graphics",
+            "animation_edit",
+            "image_thumbnail",
+            "three_d",
+            "pc_app_control",
+            "other"
+          ]
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4
+        },
+        "clarify_question": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 180
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "maxItems": 4
+        },
+        "card": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "title",
+            "fields"
+          ],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 72
+            },
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "label",
+                  "kind",
+                  "options"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 64
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "chips",
+                      "multi",
+                      "text"
+                    ]
+                  },
+                  "options": {
+                    "type": "array",
+                    "maxItems": 4,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "value",
+                        "label"
+                      ],
+                      "properties": {
+                        "value": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 48
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "template_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 48
+        },
+        "preset_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 48
+        },
+        "agent_brief": {
+          "type": "string",
+          "maxLength": 480
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reasoning",
+        "title",
+        "hook",
+        "summary",
+        "script",
+        "steps",
+        "route",
+        "recipe",
+        "tool_calls"
+      ],
+      "properties": {
+        "reasoning": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 240
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "hook": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 360
+        },
+        "script": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 140
+          },
+          "minItems": 1,
+          "maxItems": 6
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "minItems": 2,
+          "maxItems": 5
+        },
+        "route": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "guided_direct",
+            "cli_agent"
+          ]
+        },
+        "recipe": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "templateId",
+            "presetId",
+            "aspect",
+            "durationSec",
+            "slots"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "html_motion",
+                "html_banner",
+                "thumbnail"
+              ]
+            },
+            "templateId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "presetId": {
+              "type": "string",
+              "maxLength": 48
+            },
+            "aspect": {
+              "type": "string",
+              "enum": [
+                "9:16",
+                "16:9",
+                "1:1",
+                "4:5"
+              ]
+            },
+            "durationSec": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 180
+            },
+            "slots": {
+              "type": "object"
+            }
+          }
+        },
+        "tool_calls": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "args"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "enum": [
+                  "acquire_ui_lock",
+                  "after_effects_build_comp",
+                  "analyze_audio_beats",
+                  "animate_camera_move",
+                  "apply_captions_and_look",
+                  "auto_cut_to_beats",
+                  "batch_generate_assets",
+                  "capture_window_and_diff",
+                  "check_task_requirements",
+                  "click_element",
+                  "coedit_preflight_check",
+                  "create_illustrator_svg",
+                  "create_or_update_draft",
+                  "create_storyboard_sheet",
+                  "create_thumbnail_or_poster",
+                  "discover_adobe_apps",
+                  "discover_blender",
+                  "discover_capcut_install",
+                  "discover_installed_apps",
+                  "discover_resolve",
+                  "export_timeline_interchange",
+                  "extract_contact_sheet",
+                  "extract_cut_frames",
+                  "focus_window",
+                  "genai_status",
+                  "generate_image_gemini",
+                  "generate_speech_gemini",
+                  "generate_video_gemini",
+                  "get_consent_status",
+                  "get_project_state",
+                  "get_resolve_project_state",
+                  "get_ui_lock_status",
+                  "import_and_build_timeline",
+                  "import_asset_and_frame",
+                  "init_creative_project",
+                  "inspect_audio_qc",
+                  "inspect_browser_capabilities",
+                  "inspect_capability_catalog",
+                  "inspect_capcut_draft",
+                  "inspect_image_metrics",
+                  "inspect_ui_tree",
+                  "inspect_video_qc",
+                  "install_official_bridge",
+                  "list_capability_requests",
+                  "list_creative_projects",
+                  "list_windows",
+                  "mix_audio_duck_normalize",
+                  "photoshop_build_poster",
+                  "probe_app_surface",
+                  "probe_media",
+                  "record_user_consent",
+                  "release_ui_lock",
+                  "render_after_effects_comp",
+                  "render_audio_waveform_png",
+                  "render_blender_final",
+                  "render_blender_preview",
+                  "render_html_motion_frames",
+                  "request_capability_install",
+                  "reset_project_for_revision",
+                  "run_blender_script",
+                  "run_extendscript",
+                  "save_creative_brief",
+                  "scaffold_and_register_mcp",
+                  "send_hotkey",
+                  "stage_and_render_preview",
+                  "stage_product_studio",
+                  "start_video_jobs",
+                  "sync_adobe_ui",
+                  "sync_with_capcut_ui",
+                  "transcribe_captions",
+                  "trim_concat_and_reframe",
+                  "type_text",
+                  "update_project_checkpoint",
+                  "wait_for_video_jobs"
+                ]
+              },
+              "args": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tool_call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reasoning",
+        "tool_call",
+        "done",
+        "status_hint"
+      ],
+      "properties": {
+        "reasoning": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 220
+        },
+        "tool_call": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "args"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "enum": [
+                "acquire_ui_lock",
+                "after_effects_build_comp",
+                "analyze_audio_beats",
+                "animate_camera_move",
+                "apply_captions_and_look",
+                "auto_cut_to_beats",
+                "batch_generate_assets",
+                "capture_window_and_diff",
+                "check_task_requirements",
+                "click_element",
+                "coedit_preflight_check",
+                "create_illustrator_svg",
+                "create_or_update_draft",
+                "create_storyboard_sheet",
+                "create_thumbnail_or_poster",
+                "discover_adobe_apps",
+                "discover_blender",
+                "discover_capcut_install",
+                "discover_installed_apps",
+                "discover_resolve",
+                "export_timeline_interchange",
+                "extract_contact_sheet",
+                "extract_cut_frames",
+                "focus_window",
+                "genai_status",
+                "generate_image_gemini",
+                "generate_speech_gemini",
+                "generate_video_gemini",
+                "get_consent_status",
+                "get_project_state",
+                "get_resolve_project_state",
+                "get_ui_lock_status",
+                "import_and_build_timeline",
+                "import_asset_and_frame",
+                "init_creative_project",
+                "inspect_audio_qc",
+                "inspect_browser_capabilities",
+                "inspect_capability_catalog",
+                "inspect_capcut_draft",
+                "inspect_image_metrics",
+                "inspect_ui_tree",
+                "inspect_video_qc",
+                "install_official_bridge",
+                "list_capability_requests",
+                "list_creative_projects",
+                "list_windows",
+                "mix_audio_duck_normalize",
+                "photoshop_build_poster",
+                "probe_app_surface",
+                "probe_media",
+                "record_user_consent",
+                "release_ui_lock",
+                "render_after_effects_comp",
+                "render_audio_waveform_png",
+                "render_blender_final",
+                "render_blender_preview",
+                "render_html_motion_frames",
+                "request_capability_install",
+                "reset_project_for_revision",
+                "run_blender_script",
+                "run_extendscript",
+                "save_creative_brief",
+                "scaffold_and_register_mcp",
+                "send_hotkey",
+                "stage_and_render_preview",
+                "stage_product_studio",
+                "start_video_jobs",
+                "sync_adobe_ui",
+                "sync_with_capcut_ui",
+                "transcribe_captions",
+                "trim_concat_and_reframe",
+                "type_text",
+                "update_project_checkpoint",
+                "wait_for_video_jobs"
+              ]
+            },
+            "args": {
+              "type": "object"
+            }
+          }
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "status_hint": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 120
+        }
+      }
+    },
+    "think": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pulse",
+        "thinking_title",
+        "steps",
+        "why"
+      ],
+      "properties": {
+        "pulse": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 72
+        },
+        "thinking_title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 96
+          },
+          "minItems": 2,
+          "maxItems": 5
+        },
+        "why": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 240
+        }
+      }
+    },
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reply_template",
+        "summary",
+        "next_choices"
+      ],
+      "properties": {
+        "reply_template": {
+          "type": "string",
+          "enum": [
+            "success_preview",
+            "success_final",
+            "error_explain",
+            "need_user_input",
+            "custom"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 320
+        },
+        "next_choices": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "maxItems": 3
+        },
+        "next_card": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "title",
+            "fields"
+          ],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 72
+            },
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "label",
+                  "kind",
+                  "options"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 64
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "chips",
+                      "multi",
+                      "text"
+                    ]
+                  },
+                  "options": {
+                    "type": "array",
+                    "maxItems": 4,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "value",
+                        "label"
+                      ],
+                      "properties": {
+                        "value": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 48
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

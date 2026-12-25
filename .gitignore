@@ -24,6 +24,10 @@ projects/*
 mcp-servers/custom/*
 !mcp-servers/custom/.gitkeep
 
+# Brain 2.0 large generated datasets and GGUF checkpoints
+training/brain2/datasets/
+training/brain2/artifacts/
+
 # OS & editor artifacts
 .DS_Store
 Thumbs.db

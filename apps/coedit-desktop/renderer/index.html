@@ -470,12 +470,17 @@
                   <span class="consent-status on" id="brainModeBadge">AUTO</span>
                 </div>
                 <select id="brainModeSelect" class="driver-select" style="width:100%;max-width:100%" aria-label="CoEdit Brain mode">
-                  <option value="auto">Auto — Gemini Flash if key set, else local rules</option>
+                  <option value="auto">Auto — Local Brain 2 -> Gemini -> Playbook</option>
+                  <option value="local_llm">Local Brain 2 — private on-device model</option>
                   <option value="gemini">Gemini Flash — uses your AI Studio key</option>
-                  <option value="rules">Built-in rules — 0 tokens, fully local</option>
+                  <option value="rules">Built-in playbook — 0 tokens, fully local</option>
                   <option value="cli_planner">One-shot CLI planner — active CLI agent</option>
                 </select>
-                <div class="settings-hint">Handles intake questions, planning, scripting, and skill routing so your CLI agent only executes the finished packet.</div>
+                <div class="brain-local-row" id="brainLocalRow">
+                  <span class="settings-hint" id="brainLocalMeta">Local Brain 2 checking device…</span>
+                  <button type="button" class="btn btn-secondary btn-sm" id="brainLocalToggleBtn" hidden>Start Brain</button>
+                </div>
+                <div class="settings-hint">Understands plain requests, picks skills/tools, asks clarifying questions, narrates progress, and translates responses cleanly.</div>
               </div>
               <div class="settings-card">
                 <div class="settings-label-row">

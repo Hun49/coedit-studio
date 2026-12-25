@@ -254,6 +254,31 @@ export class CoEditClient {
     });
   }
 
+  getBrainStatus() {
+    return this._request("GET", "/api/brain/status");
+  }
+
+  controlBrainModel(action, { modelId = "" } = {}) {
+    return this._request("POST", "/api/brain/model", { action, modelId });
+  }
+
+  sendBrainTurn(slug, { prompt = "", driver = "", model = "", effort = "", attachments = [], autoDispatch = true, fromFreshTurn = false, cardSelections = null } = {}) {
+    return this._request("POST", `/api/projects/${encodeURIComponent(slug)}/brain-turn`, {
+      prompt,
+      driver,
+      model,
+      effort,
+      attachments,
+      autoDispatch,
+      fromFreshTurn,
+      ...(cardSelections && typeof cardSelections === "object" ? { cardSelections } : {}),
+    });
+  }
+
+  getPresetsAndTemplates() {
+    return this._request("GET", "/api/presets-and-templates");
+  }
+
   getUpdateStatus() {
     return this._request("GET", "/api/updates/status");
   }

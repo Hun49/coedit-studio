@@ -1,0 +1,68 @@
+{
+  "version": "1.0.0",
+  "templates": [
+    {
+      "id": "launch_card_9x16",
+      "kind": "html_motion",
+      "label": "Launch Reveal Card (9:16)",
+      "aspect": "9:16",
+      "width": 1080,
+      "height": 1920,
+      "fps": 60,
+      "defaultDurationSec": 5,
+      "file": "templates/html-motion/launch_card_9x16.html",
+      "defaultPreset": "kinetic-dark",
+      "slots": ["badge", "headline", "subheadline", "cta"]
+    },
+    {
+      "id": "chapter_reel_9x16",
+      "kind": "html_motion",
+      "label": "Multi-Beat Chapter Reel (9:16)",
+      "aspect": "9:16",
+      "width": 1080,
+      "height": 1920,
+      "fps": 60,
+      "defaultDurationSec": 6,
+      "file": "templates/html-motion/chapter_reel_9x16.html",
+      "defaultPreset": "warm-gold",
+      "slots": ["badge", "headline", "subheadline", "chapters", "cta"]
+    },
+    {
+      "id": "stat_callout_9x16",
+      "kind": "html_motion",
+      "label": "Metric Spotlight Card (9:16)",
+      "aspect": "9:16",
+      "width": 1080,
+      "height": 1920,
+      "fps": 60,
+      "defaultDurationSec": 5,
+      "file": "templates/html-motion/stat_callout_9x16.html",
+      "defaultPreset": "neon-launch",
+      "slots": ["badge", "metric", "headline", "subheadline", "cta"]
+    },
+    {
+      "id": "youtube_banner_16x9",
+      "kind": "html_banner",
+      "label": "Widescreen Channel Banner (16:9 Safe)",
+      "aspect": "16:9",
+      "width": 2560,
+      "height": 1440,
+      "defaultDurationSec": 0,
+      "file": "templates/html-banners/youtube_banner_16x9.html",
+      "defaultPreset": "kinetic-dark",
+      "slots": ["badge", "headline", "subheadline"]
+    },
+    {
+      "id": "promo_card_square_portrait",
+      "kind": "html_banner",
+      "label": "Social Promo Graphic (4:5 / 1:1)",
+      "aspect": "4:5",
+      "width": 1080,
+      "height": 1350,
+      "defaultDurationSec": 0,
+      "file": "templates/html-banners/promo_card_square_portrait.html",
+      "defaultPreset": "clean-editorial",
+      "slots": ["badge", "headline", "subheadline", "cta"]
+    }
+  ]
+}

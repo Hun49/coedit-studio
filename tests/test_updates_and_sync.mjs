@@ -79,6 +79,7 @@ test("Semver, beta filtering, platform selection, and importance classification"
   assert.equal(compareSemver("0.8.0", "0.8.0-beta.5") > 0, true);
   assert.equal(compareSemver("0.8.0-beta.2", "0.8.0-beta.1") > 0, true);
   assert.equal(compareSemver("0.8.0-beta.3", "0.8.0-beta.2") > 0, true);
+  assert.equal(compareSemver("0.9.0-beta.1", "0.8.0-beta.3") > 0, true);
   assert.equal(compareSemver("1.0.0", "0.99.0") > 0, true);
 
   assert.equal(classifyReleaseImportance({ currentVersion: "0.8.0-beta.1", targetVersion: "1.0.0" }), "major");

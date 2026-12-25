@@ -51,5 +51,57 @@
     "social-reels": { "lufs": -14.0, "true_peak": -1.0, "lra": 7.0, "music_duck_db": -12.0 },
     "ad-punchy": { "lufs": -12.0, "true_peak": -1.0, "lra": 5.0, "music_duck_db": -14.0 },
     "web-balanced": { "lufs": -16.0, "true_peak": -1.5, "lra": 9.0, "music_duck_db": -10.0 }
+  },
+  "motion_themes": {
+    "kinetic-dark": {
+      "bg": "#0A0E17",
+      "bg2": "#131C2E",
+      "surface": "rgba(255,255,255,0.06)",
+      "text": "#F8FAFC",
+      "muted": "#94A3B8",
+      "accent": "#38BDF8"
+    },
+    "warm-gold": {
+      "bg": "#140E08",
+      "bg2": "#261B0D",
+      "surface": "rgba(255,244,214,0.07)",
+      "text": "#FEFCE8",
+      "muted": "#D6C5A2",
+      "accent": "#F59E0B"
+    },
+    "neon-launch": {
+      "bg": "#090714",
+      "bg2": "#1B1136",
+      "surface": "rgba(255,255,255,0.07)",
+      "text": "#F8FAFC",
+      "muted": "#A5B4FC",
+      "accent": "#A855F7"
+    },
+    "clean-editorial": {
+      "bg": "#F8FAFC",
+      "bg2": "#E2E8F0",
+      "surface": "rgba(15,23,42,0.04)",
+      "text": "#0F172A",
+      "muted": "#475569",
+      "accent": "#2563EB"
+    }
+  },
+  "banner_layouts": {
+    "youtube-safe-16x9": {
+      "width": 2560,
+      "height": 1440,
+      "safe_width": 1546,
+      "safe_height": 423,
+      "margin_top_pct": 8,
+      "margin_bottom_pct": 12
+    },
+    "promo-4x5": {
+      "width": 1080,
+      "height": 1350,
+      "safe_width": 940,
+      "safe_height": 1150,
+      "margin_top_pct": 7,
+      "margin_bottom_pct": 8
+    }
   }
 }

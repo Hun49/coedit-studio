@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { mediateAgentOutcome, narrateLiveProgress } from "./brain/brainService.mjs";
 import { buildCompactExecutionPrompt } from "./brain/packetCompiler.mjs";
 import { parseAgyStreamLine, parseDriverStreamLine, resolveDriverCommand } from "./cliDrivers.mjs";
 import { buildAugmentedEnv, findBinary } from "./envPath.mjs";
@@ -36,12 +37,13 @@ export function detectCalloutsFromTool(tool) {
 }
 
 export class AgentOrchestrator {
-  constructor({ coeditRoot, bundleRoot = ORCHESTRATOR_BUNDLE_ROOT, emitEvent, spawnFn = spawn, getDiscoverySnapshot = null }) {
+  constructor({ coeditRoot, bundleRoot = ORCHESTRATOR_BUNDLE_ROOT, emitEvent, spawnFn = spawn, getDiscoverySnapshot = null, localLlm = null }) {
     this.coeditRoot = coeditRoot;
     this.bundleRoot = bundleRoot;
     this.emitEvent = emitEvent;
     this.spawnFn = spawnFn;
     this.getDiscoverySnapshot = getDiscoverySnapshot;
+    this.localLlm = localLlm;
     this.sessions = new Map();
     this.activeWorkers = new Map();
     this.provisionQueue = [];
@@ -434,7 +436,118 @@ export class AgentOrchestrator {
     return { ok: true, prewarmed: true, slug };
   }
 
+  _stopThinkingTimer(sess) {
+    if (sess?.thinkingTimer) {
+      clearInterval(sess.thinkingTimer);
+      sess.thinkingTimer = null;
+    }
+  }
+
+  async _emitThinkingTick(sess, turn, { force = false } = {}) {
+    if (!sess || sess.activeTurn !== turn || !sess.busy) return;
+    const now = Date.now();
+    if (!force && now - (turn.lastThinkAtMs || 0) < 1200) return;
+    if (turn.thinkInFlight) return;
+    turn.thinkInFlight = true;
+    turn.lastThinkAtMs = now;
+    try {
+      const profile = this._getProfile();
+      const elapsedSec = Math.max(0, Math.round((now - (turn.startedAtMs || now)) / 1000));
+      const idx = turn.thinkIndex || 0;
+      turn.thinkIndex = idx + 1;
+      const thought = await Promise.race([
+        narrateLiveProgress({
+          coeditRoot: this.coeditRoot,
+          bundleRoot: this.bundleRoot,
+          userGoal: turn.userPrompt || "",
+          workflowId: turn.workflowId || "other",
+          skills: turn.skills || [],
+          activeTools: turn.tools || [],
+          elapsedSec,
+          tickIndex: idx,
+          brainConfig: { brainMode: profile.brainMode || "auto", localLlmModel: profile.localLlmModel || "", useOllama: Boolean(profile.brainUseOllama) },
+          localLlm: this.localLlm,
+        }),
+        new Promise((r) => setTimeout(() => r(null), 1600)),
+      ]);
+      if (thought && sess.activeTurn === turn && sess.busy) {
+        this.emitEvent("brain.thinking", {
+          slug: sess.slug,
+          pulse: thought.pulse,
+          thinkingTitle: thought.thinkingTitle,
+          steps: thought.steps,
+          why: thought.why,
+          elapsedSec,
+          source: thought.source,
+        });
+      }
+    } catch {
+      // Never allow narrator errors to affect agent turn execution
+    } finally {
+      turn.thinkInFlight = false;
+    }
+  }
+
+  _startThinkingLoop(sess, turn) {
+    this._stopThinkingTimer(sess);
+    void this._emitThinkingTick(sess, turn, { force: true });
+    const timer = setInterval(() => {
+      if (!sess.busy || sess.activeTurn !== turn) {
+        this._stopThinkingTimer(sess);
+        return;
+      }
+      void this._emitThinkingTick(sess, turn);
+    }, 3500);
+    timer.unref?.();
+    sess.thinkingTimer = timer;
+  }
+
+  async _buildMediatedMessage(sess, turn, { rawText, status, errDetail = "" }) {
+    const detail = await getProjectDetail(this.coeditRoot, sess.slug).catch(() => null);
+    const profile = this._getProfile();
+    const mediated = await Promise.race([
+      mediateAgentOutcome({
+        coeditRoot: this.coeditRoot,
+        bundleRoot: this.bundleRoot,
+        userGoal: detail?.state?.user_prompt || turn?.userPrompt || "",
+        rawText: rawText || "",
+        status,
+        errDetail,
+        tools: turn?.tools || [],
+        detail,
+        brainConfig: {
+          brainMode: profile.brainMode || "auto",
+          localLlmModel: profile.localLlmModel || "",
+          useOllama: Boolean(profile.brainUseOllama),
+        },
+        localLlm: this.localLlm,
+      }),
+      new Promise((r) => setTimeout(() => r(null), 4600)),
+    ]).catch(() => null);
+
+    const cleanRaw = String(rawText || "");
+    const fallbackText = cleanRaw || (status === "ERROR" ? errDetail || "Agent returned an error." : "(completed)");
+    const isErr = String(status).toUpperCase() === "ERROR";
+    const summaryText = mediated?.summary || "";
+    const content = isErr ? fallbackText : summaryText || fallbackText;
+    const rawContent = isErr ? fallbackText : mediated?.rawContent && mediated.rawContent !== content ? mediated.rawContent : "";
+    return appendProjectMessage(this.coeditRoot, sess.slug, {
+      role: "assistant",
+      content,
+      brainSummary: summaryText,
+      rawContent,
+      nextChoices: mediated?.nextChoices || [],
+      nextCard: mediated?.nextCard || null,
+      brainReplyTemplate: mediated?.replyTemplate || "",
+      agentJson: mediated?.agentJson || null,
+      tools: turn?.tools || [],
+      subagents: turn?.subagents || [],
+      status: status === "SUCCESS" ? "done" : "error",
+    });
+  }
+
   _killSessionProc(sess) {
+    this._stopThinkingTimer(sess);
     const proc = sess.proc;
     if (proc && !proc.killed) {
       try {
@@ -601,6 +714,9 @@ export class AgentOrchestrator {
           else turn.tools.push(ev.tool);
         }
         this.emitEvent("agent.tool", { slug: sess.slug, tool: ev.tool });
+        if (turn) {
+          void this._emitThinkingTick(sess, turn);
+        }
         const callout = detectCalloutsFromTool(ev.tool);
         if (callout) {
           this.emitEvent("agent.callout", { slug: sess.slug, callout });
@@ -638,19 +754,24 @@ export class AgentOrchestrator {
       }
       if (!persistResult) return;
 
+      this._stopThinkingTimer(sess);
       const finalText = ev.response || turn?.text || (ev.status === "ERROR" ? ev.error || "Agent returned an error." : "");
-      const assistantMsg = await appendProjectMessage(this.coeditRoot, sess.slug, {
-        role: "assistant",
-        content: finalText,
-        tools: turn?.tools || [],
-        subagents: turn?.subagents || [],
-        status: ev.status === "SUCCESS" ? "done" : "error",
+      const assistantMsg = await this._buildMediatedMessage(sess, turn, {
+        rawText: finalText,
+        status: ev.status,
+        errDetail: ev.error || "",
       });
 
       this.emitEvent("agent.result", {
         slug: sess.slug,
         status: ev.status,
-        response: finalText,
+        response: assistantMsg?.content || finalText,
+        brainSummary: assistantMsg?.brainSummary || "",
+        rawContent: assistantMsg?.rawContent || "",
+        nextChoices: assistantMsg?.nextChoices || [],
+        nextCard: assistantMsg?.nextCard || null,
+        brainReplyTemplate: assistantMsg?.brainReplyTemplate || "",
+        agentJson: assistantMsg?.agentJson || null,
         error: ev.error,
         durationSeconds: ev.durationSeconds,
         numTurns: ev.numTurns,
@@ -712,12 +833,14 @@ export class AgentOrchestrator {
 
     if (sess.driver === "agy") {
       sess.activeTurn = {
+        userPrompt: next.userPrompt || "",
         text: "",
         tools: [],
         subagents: [],
         startedAtMs: Date.now(),
         finish,
       };
+      this._startThinkingLoop(sess, sess.activeTurn);
       const proc = this._ensureWarmAgyProcess(sess);
       const envelope = { event: "user", message: { content: wrappedPrompt } };
       try {
@@ -754,6 +877,7 @@ export class AgentOrchestrator {
     });
     sess.proc = child;
     sess.activeTurn = {
+      userPrompt: next.userPrompt || "",
       text: "",
       error: "",
       stderr: "",
@@ -762,6 +886,7 @@ export class AgentOrchestrator {
       startedAtMs: Date.now(),
       finish,
     };
+    this._startThinkingLoop(sess, sess.activeTurn);
 
     let buf = "";
     let oneShotSettled = false;
@@ -811,6 +936,7 @@ export class AgentOrchestrator {
           await this._applyStreamEvent(sess, ev, { persistResult: false });
         }
       }
+      this._stopThinkingTimer(sess);
       const turn = sess.activeTurn;
       const finalOut = (turn?.resultResponse || turn?.text || "").trim();
       const errDetail = (turn?.error || turn?.stderr || "").trim();
@@ -818,17 +944,21 @@ export class AgentOrchestrator {
       const failureText = errDetail
         ? `${sess.driver} failed${code !== null && code !== 0 ? ` (exit code ${code})` : ""}: ${errDetail}`
         : `Agent (${sess.driver}) exited with code ${code}`;
-      const assistantMsg = await appendProjectMessage(this.coeditRoot, sess.slug, {
-        role: "assistant",
-        content: finalOut || (succeeded ? "(completed)" : failureText),
-        tools: turn?.tools || [],
-        subagents: turn?.subagents || [],
-        status: succeeded ? "done" : "error",
+      const assistantMsg = await this._buildMediatedMessage(sess, turn, {
+        rawText: finalOut || (succeeded ? "(completed)" : failureText),
+        status: succeeded ? "SUCCESS" : "ERROR",
+        errDetail: succeeded ? "" : errDetail || failureText,
       });
       this.emitEvent("agent.result", {
         slug: sess.slug,
         status: succeeded ? "SUCCESS" : "ERROR",
-        response: assistantMsg.content,
+        response: assistantMsg?.content || "",
+        brainSummary: assistantMsg?.brainSummary || "",
+        rawContent: assistantMsg?.rawContent || "",
+        nextChoices: assistantMsg?.nextChoices || [],
+        nextCard: assistantMsg?.nextCard || null,
+        brainReplyTemplate: assistantMsg?.brainReplyTemplate || "",
+        agentJson: assistantMsg?.agentJson || null,
         error: succeeded ? null : errDetail || failureText,
         message: assistantMsg,
       });

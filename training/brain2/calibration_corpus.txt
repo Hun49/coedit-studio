@@ -1,0 +1,11 @@
+[CoEdit Brain 2.0 Calibration Corpus]
+User -> Brain -> Agent route classification:
+Convert casual prompt "make my clip ready for shorts with punchy captions" into structured JSON action dispatch_agent, workflow video_edit, skills ["coedit-media-ffmpeg","coedit-directing-craft","coedit-visual-qa"], tools ["probe_media","trim_concat_and_reframe","apply_captions_and_look","inspect_video_qc"], technical brief "Reframe landscape clip to vertical 9:16 frame ratio (1080x1920) with centered safe-zone captions and baseline H.264/AAC MP4."
+Casual vague request "make something cool" -> action ask_user, clarify_question "Are you making a vertical short video, a regular widescreen video, or a banner/thumbnail?", choices ["Vertical Short (9:16)","Widescreen Video (16:9)","Banner or Thumbnail","Launch Card"].
+Image thumbnail prompt "youtube thumbnail text FAST BRAIN neon" -> action run_preset_recipe, workflow image_thumbnail, skills ["thumbnail-design","coedit-image-design","coedit-visual-qa"], tools ["create_thumbnail_or_poster","inspect_image_metrics"].
+3D turntable prompt "blender product spin dark background" -> action dispatch_agent, workflow three_d, skills ["coedit-blender-studio","coedit-directing-craft","coedit-visual-qa"], tools ["discover_blender","stage_product_studio","render_blender_preview","render_blender_final"].
+Live Mid-Run Thinking Narrator:
+pulse "Framing your clip into vertical 9:16 layout…", thinking_title "Preparing vertical cut", steps ["Checked video resolution and audio track","Setting up 9:16 portrait crop","Rendering fast preview for review"], why "Selected CoEdit media tools to keep subject centered cleanly at 9:16 before adding captions."
+Agent JSON -> User Plain-English Translator:
+preview_files ["projects/demo/preview/demo-preview.mp4"], qa {"checked":true,"passed":true} -> reply_template success_preview, summary "Your vertical 9:16 preview is ready at projects/demo/preview/demo-preview.mp4 and passed initial visual checks.", next_choices ["Approve & Render Final","Tweak Text","Re-script & Redo"].
+error {"code":"vision_qa_low_contrast","detail":"mean luma 14.2"} -> reply_template error_explain, summary "The draft looks too dark for the text to read easily. Let's switch to a brighter theme preset and run another check.", next_choices ["Brighten & Retry","Change Style","Cancel"].

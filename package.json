@@ -1,6 +1,6 @@
 {
   "name": "coedit-studio",
-  "version": "0.8.0-beta.3",
+  "version": "0.9.0-beta.1",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -16,7 +16,7 @@
     "app": "node ./scripts/start_app.mjs",
     "dev": "node ./scripts/start_app.mjs",
     "test:hooks": "node --test ./tests/test_hooks_and_plugins.mjs",
-    "test": "node ./scripts/validate_repo.mjs && node --test ./tests/test_hooks_and_plugins.mjs ./tests/test_contract_audit.mjs ./tests/test_engine_backend.mjs ./tests/test_brain_v1.mjs ./tests/test_updates_and_sync.mjs ./tests/test_desktop_runtime_ui.mjs",
+    "test": "node ./scripts/validate_repo.mjs && node --test ./tests/test_hooks_and_plugins.mjs ./tests/test_contract_audit.mjs ./tests/test_engine_backend.mjs ./tests/test_brain_v1.mjs ./tests/test_brain2_stage1.mjs ./tests/test_brain2_runtime.mjs ./tests/test_updates_and_sync.mjs ./tests/test_desktop_runtime_ui.mjs",
     "test:py": "uv run pytest -v tests/",
     "test:all": "npm test && npm run test:py",
     "check": "node ./scripts/validate_repo.mjs && node ./scripts/audit_contracts.mjs --check && uv run python -m compileall -q mcp-servers tests"

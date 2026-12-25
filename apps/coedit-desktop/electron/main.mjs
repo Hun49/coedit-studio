@@ -603,7 +603,7 @@ function createWindow(engine) {
             runtime.geminiClearedOk &&
             runtime.workspacePathText &&
             runtime.updatesTabOk &&
-            runtime.versionText.includes("0.8.0-beta.3") &&
+            runtime.versionText.includes(app.getVersion()) &&
             runtime.diagCopiedOk &&
             runtime.guideOpened &&
             runtime.tourReopened &&

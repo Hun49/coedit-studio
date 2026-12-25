@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Viral Roblox Story 9:16</title>
+<style>
+  :root {
+    --bg: #0F172A;
+    --bg2: #1E293B;
+    --surface: rgba(56,189,248,0.12);
+    --text: #F8FAFC;
+    --muted: #CBD5E1;
+    --accent: #22D3EE;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 25%, var(--bg2) 0%, var(--bg) 78%);
+    color: var(--text);
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  svg { width: 100%; height: 100%; display: block; }
+  .tag {
+    position: absolute; top: 230px; left: 50%; transform: translateX(-50%);
+    padding: 12px 28px; border-radius: 16px;
+    background: var(--accent); color: #082F49;
+    font-size: 24px; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase;
+  }
+  .hook { position: absolute; top: 315px; left: 68px; right: 68px; text-align: center; }
+  h1 {
+    font-size: 76px; line-height: 1.03; font-weight: 900; letter-spacing: -0.03em;
+    text-shadow: 0 8px 28px rgba(0,0,0,0.6);
+  }
+  .bubble {
+    position: absolute; left: 90px; right: 90px; bottom: 500px; text-align: center;
+    padding: 20px 26px; border-radius: 20px; background: rgba(15,23,42,0.86);
+    border: 2px solid var(--accent); font-size: 40px; font-weight: 800; color: var(--text);
+  }
+  .cta {
+    position: absolute; bottom: 420px; left: 50%; transform: translateX(-50%);
+    font-size: 26px; font-weight: 700; color: var(--accent); letter-spacing: 0.05em;
+  }
+</style>
+</head>
+<body>
+<script id="coedit-slots" type="application/json">{"badge":"ROBLOX STORY","headline":"DO NOT OPEN THIS DOOR","subheadline":"Every server had the exact same warning sign","cta":"WATCH TO THE LOOP","bg":"#0F172A","bg2":"#1E293B","surface":"rgba(56,189,248,0.12)","text":"#F8FAFC","muted":"#CBD5E1","accent":"#22D3EE"}</script>
+<div class="tag" id="badge">ROBLOX STORY</div>
+<div class="hook"><h1 id="headline">DO NOT OPEN THIS DOOR</h1></div>
+<svg viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="studs" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B" />
+      <stop offset="100%" stop-color="#090D16" />
+    </linearGradient>
+  </defs>
+  <g id="cam">
+    <polygon points="140,1260 540,1140 940,1260 540,1380" fill="url(#studs)" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="4" />
+    <g id="avatar"></g>
+  </g>
+</svg>
+<div class="bubble" id="subheadline">Every server had the exact same warning sign</div>
+<div class="cta" id="cta">WATCH TO THE LOOP</div>
+<script>
+(() => {
+  const slotsEl = document.getElementById("coedit-slots");
+  const root = document.documentElement;
+  function applySlots(nextSlots) {
+    const s = nextSlots || JSON.parse(slotsEl.textContent || "{}");
+    for (const [k, cssVar] of [["bg","--bg"],["bg2","--bg2"],["surface","--surface"],["text","--text"],["muted","--muted"],["accent","--accent"]]) {
+      if (s[k]) root.style.setProperty(cssVar, s[k]);
+    }
+    for (const id of ["badge","headline","subheadline","cta"]) {
+      const el = document.getElementById(id);
+      if (el && s[id] !== undefined) el.textContent = String(s[id]);
+    }
+  }
+  window.__coeditApplySlots = applySlots;
+  applySlots();
+
+  function renderFrame(tSec) {
+    const t = Number(tSec) || 0;
+    const bounce = Math.abs(Math.sin(t * 3.8)) * 18;
+    const zoom = 1.0 + 0.08 * Math.sin(t * 1.1);
+    const tilt = Math.sin(t * 2.2) * 5;
+    document.getElementById("cam").setAttribute(
+      "transform",
+      `translate(540,1030) scale(${zoom.toFixed(3)}) translate(-540,-1030)`
+    );
+    const accent = getComputedStyle(root).getPropertyValue("--accent").trim() || "#22D3EE";
+    const yOff = -bounce;
+    document.getElementById("avatar").innerHTML = `
+      <g transform="translate(540,${(1050 + yOff).toFixed(1)}) rotate(${tilt.toFixed(2)})">
+        <rect x="-82" y="10" width="72" height="145" rx="10" fill="#1D4ED8" stroke="#0B1220" stroke-width="6" />
+        <rect x="10" y="10" width="72" height="145" rx="10" fill="#1D4ED8" stroke="#0B1220" stroke-width="6" />
+        <rect x="-88" y="-175" width="176" height="185" rx="14" fill="#3B82F6" stroke="#0B1220" stroke-width="6" />
+        <rect x="-152" y="-170" width="60" height="160" rx="12" fill="#FACC15" stroke="#0B1220" stroke-width="6" />
+        <rect x="92" y="-170" width="60" height="160" rx="12" fill="#FACC15" stroke="#0B1220" stroke-width="6" />
+        <rect x="-66" y="-298" width="132" height="118" rx="22" fill="#FDE047" stroke="${accent}" stroke-width="7" />
+        <rect x="-32" y="-255" width="16" height="22" rx="6" fill="#0F172A" />
+        <rect x="16" y="-255" width="16" height="22" rx="6" fill="#0F172A" />
+        <path d="M-24 -216 Q0 -198 24 -216" stroke="#0F172A" stroke-width="7" stroke-linecap="round" fill="none" />
+      </g>`;
+  }
+
+  window.__coeditSeek = window.seek = renderFrame;
+  renderFrame(1.4);
+})();
+</script>
+</body>
+</html>

@@ -122,6 +122,7 @@ const WORKER_SCRIPT = [
   "                'coedit_preflight_check': ('coedit_bootstrap.server', 'coedit_preflight_check'),",
   "                'discover_installed_apps': ('coedit_bootstrap.server', 'discover_installed_apps'),",
   "                'check_task_requirements': ('coedit_bootstrap.server', 'check_task_requirements'),",
+  "                'check_os_permissions': ('coedit_pc_control.server', 'check_os_permissions'),",
   "                'get_project_state': ('coedit_bootstrap.server', 'get_project_state'),",
   "                'get_consent_status': ('coedit_pc_control.server', 'get_consent_status'),",
   "            }",

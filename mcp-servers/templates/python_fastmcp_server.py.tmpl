@@ -98,13 +98,22 @@ def healthcheck() -> dict[str, Any]:
 
 @mcp.tool()
 def inspect_app_state(target_path: str = "") -> dict[str, Any]:
-    """Read-only inspection of __APP_TITLE_TEXT__ executable, local files, or config state."""
+    """Read-only inspection of __APP_TITLE_TEXT__ executable, local files, cached REA surface, or config state."""
     exe = find_executable([APP_EXECUTABLE])
+    root = get_coedit_root()
+    surface_file = root / ".coedit" / "app_surfaces" / f"{APP_NAME}.json"
+    cached_surface = None
+    if surface_file.is_file() and not surface_file.is_symlink():
+        try:
+            cached_surface = json.loads(surface_file.read_text(encoding="utf-8"))
+        except Exception:
+            cached_surface = None
     info: dict[str, Any] = {
         "ok": True,
         "app": APP_NAME,
         "installed": bool(exe),
         "executable": exe,
+        "cached_surface": cached_surface,
     }
     if target_path:
         p = Path(target_path).expanduser().resolve()

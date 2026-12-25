@@ -256,6 +256,64 @@ def find_resolve_paths() -> dict[str, Any]:
     }
 
 
+def find_roblox_paths() -> dict[str, Any]:
+    studio_exe = find_executable(
+        ["RobloxStudio", "RobloxStudioBeta.exe"],
+        [
+            "/Applications/RobloxStudio.app",
+            "/Applications/Roblox Studio.app",
+            "~/Applications/RobloxStudio.app",
+            r"%LOCALAPPDATA%\Roblox\Versions\*\RobloxStudioBeta.exe",
+        ],
+    )
+    player_exe = find_executable(
+        ["RobloxPlayer", "RobloxPlayerBeta.exe"],
+        [
+            "/Applications/Roblox.app",
+            "~/Applications/Roblox.app",
+            r"%LOCALAPPDATA%\Roblox\Versions\*\RobloxPlayerBeta.exe",
+        ],
+    )
+    builtin_mcp = None
+    if studio_exe:
+        cand = Path(studio_exe) / "Contents" / "MacOS" / "StudioMCP" if str(studio_exe).endswith(".app") else Path(studio_exe).with_name("StudioMCP.exe")
+        if cand.is_file():
+            builtin_mcp = str(cand)
+    community_mcp = find_executable(["robloxstudio-mcp"])
+    return {
+        "studio": {
+            "installed": bool(studio_exe),
+            "executable": studio_exe,
+            "builtin_mcp": builtin_mcp,
+            "community_mcp": community_mcp,
+            "tier": "Tier 1 (Built-in StudioMCP / robloxstudio-mcp + UI Sync)" if (builtin_mcp or community_mcp) else "Tier 2/3 (Studio Capture & UI Sync)",
+        },
+        "player": {
+            "installed": bool(player_exe),
+            "executable": player_exe,
+            "tier": "Tier 2/3 (Player Launch & Gameplay Capture)",
+        },
+    }
+
+
+def find_stickman_paths() -> dict[str, Any]:
+    exe = find_executable(
+        ["stick-man", "stick-man.exe"],
+        [
+            "~/.coedit/tools/apps/Stick Man.app/Contents/MacOS/stick-man",
+            "~/.coedit/tools/apps/Stick Man.app",
+            "/Applications/Stick Man.app/Contents/MacOS/stick-man",
+            "/Applications/Stick Man.app",
+        ],
+    )
+    return {
+        "installed": bool(exe),
+        "executable": exe,
+        "mcp_supported": bool(exe),
+        "tier": "Tier 1 (Stick Man MCP / CLI + GLB -> Blender)" if exe else "Tier 1 (HTML/SVG/Three.js + Blender)",
+    }
+
+
 def find_adobe_apps() -> dict[str, dict[str, Any]]:
     if is_windows():
         specs = {
@@ -300,6 +358,50 @@ def _discovery_cache_key() -> str:
         os.environ.get("HOME", ""),
     )
     return hashlib.sha256("\0".join(parts).encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
+def get_os_permissions_summary() -> dict[str, Any]:
+    """Check OS Accessibility, Screen Recording, and native AX helper readiness cleanly (<2ms)."""
+    if is_macos():
+        accessibility = False
+        screen_recording = False
+        try:
+            import ctypes
+            import ctypes.util
+
+            app_srv_path = ctypes.util.find_library("ApplicationServices")
+            cg_path = ctypes.util.find_library("CoreGraphics")
+            if app_srv_path:
+                app_srv = ctypes.CDLL(app_srv_path)
+                app_srv.AXIsProcessTrusted.restype = ctypes.c_bool
+                accessibility = bool(app_srv.AXIsProcessTrusted())
+            if cg_path:
+                cg = ctypes.CDLL(cg_path)
+                cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+                screen_recording = bool(cg.CGPreflightScreenCaptureAccess())
+        except Exception:
+            pass
+        ax_bin = Path.home() / ".coedit" / "tools" / "bin" / "coedit_ax"
+        swiftc_ready = bool(find_executable(["swiftc"]) or Path("/usr/bin/swiftc").is_file())
+        return {
+            "ok": True,
+            "platform": "darwin",
+            "accessibility": accessibility,
+            "screen_recording": screen_recording,
+            "native_ax_helper": ax_bin.is_file(),
+            "native_ax_path": str(ax_bin) if ax_bin.is_file() else None,
+            "swiftc_available": swiftc_ready,
+            "ready": bool(accessibility and screen_recording),
+            "settings_urls": {
+                "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                "screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            },
+        }
+    if is_windows():
+        uia_ready = safe_has_module("uiautomation")
+        ps_ready = bool(find_executable(["powershell", "powershell.exe"]))
+        return {"ok": True, "platform": "win32", "uiautomation_ready": uia_ready, "powershell_ready": ps_ready, "ready": bool(uia_ready or ps_ready)}
+    return {"ok": True, "platform": sys.platform, "ready": bool(find_executable(["wmctrl"])), "mode": "window_focus_only"}
 
 
 def discover_all_creative_apps(force_refresh: bool = False) -> dict[str, Any]:
@@ -362,6 +464,8 @@ def discover_all_creative_apps(force_refresh: bool = False) -> dict[str, Any]:
     )
 
     adobe = find_adobe_apps()
+    roblox = find_roblox_paths()
+    stickman = find_stickman_paths()
     result = {
         "platform": sys.platform,
         "coedit_root": str(get_coedit_root()),
@@ -377,6 +481,7 @@ def discover_all_creative_apps(force_refresh: bool = False) -> dict[str, Any]:
             "google_genai": google_genai_ready,
             "playwright": playwright_ready,
         },
+        "os_permissions": get_os_permissions_summary(),
         "apps": {
             "ffmpeg_media": {
                 "installed": bool(ffmpeg_bin and ffprobe_bin),
@@ -386,6 +491,9 @@ def discover_all_creative_apps(force_refresh: bool = False) -> dict[str, Any]:
             "blender": find_blender_paths(),
             "capcut": find_capcut_paths(),
             "davinci_resolve": find_resolve_paths(),
+            "roblox_studio": roblox["studio"],
+            "roblox_player": roblox["player"],
+            "stick_man": stickman,
             "obs": {
                 "installed": bool(obs_bin),
                 "executable": obs_bin,

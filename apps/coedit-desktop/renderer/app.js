@@ -2751,6 +2751,56 @@ function renderToolingPanel() {
   // Skills domains
   renderDomains();
 
+  const osHost = $("osPermissionsList");
+  if (osHost) {
+    const perms = t.osPermissions || t.preflight?.os_permissions || null;
+    const rows = [];
+    if (state.platform === "darwin") {
+      const axOk = Boolean(perms?.accessibility);
+      const srOk = Boolean(perms?.screen_recording);
+      const nativeOk = Boolean(perms?.native_ax_helper);
+      rows.push({
+        label: "macOS Accessibility",
+        ok: axOk,
+        detail: axOk ? (nativeOk ? "Granted (Native AX Ready)" : "Granted") : "Enable in System Settings",
+        openUrl: !axOk ? perms?.settings_urls?.accessibility || "" : "",
+      });
+      rows.push({
+        label: "Screen Recording",
+        ok: srOk,
+        detail: srOk ? "Granted" : "Enable in System Settings",
+        openUrl: !srOk ? perms?.settings_urls?.screen_recording || "" : "",
+      });
+    } else if (state.platform === "win32") {
+      const uiaOk = Boolean(perms?.ready ?? perms?.uiautomation_ready);
+      rows.push({
+        label: "Windows UI Automation",
+        ok: uiaOk,
+        detail: uiaOk ? "Ready" : "Run setup to install uiautomation",
+        openUrl: "",
+      });
+    }
+    const cdpOk = Boolean(t.browser?.chromeCdpReady || t.browser?.chromeDevtools || t.browser?.opencodeBrowse);
+    rows.push({
+      label: "Web App / Chrome CDP Control",
+      ok: cdpOk,
+      detail: cdpOk ? "Persistent profile & fast upload ready" : "Install Chrome or Chromium",
+      openUrl: "",
+    });
+    osHost.innerHTML = rows
+      .map(
+        (r) => `<div class="app-item">
+          <div class="app-row">
+            <span class="status-dot ${r.ok ? "green" : "yellow"}"></span>
+            <span class="row-name">${esc(r.label)}</span>
+            <span class="app-state ${r.ok ? "ready" : "missing"}">${esc(r.detail)}</span>
+            ${r.openUrl ? `<button type="button" class="btn btn-secondary btn-sm" data-open-url="${esc(r.openUrl)}">Open Settings</button>` : ""}
+          </div>
+        </div>`
+      )
+      .join("");
+  }
+
   // Apps / This machine
   const apps = relevantApps(t);
   const readyCount = apps.filter((a) => a.installed).length;
@@ -4173,6 +4223,17 @@ function wireEvents() {
     if (copyBtn) {
       const ok = await copyTextWithFeedback(copyBtn, copyBtn.dataset.copyText);
       if (!ok) showToast("warning", "Couldn't copy — select the command manually.");
+      return;
+    }
+    const openUrlBtn = ev.target.closest("[data-open-url]");
+    if (openUrlBtn) {
+      const u = openUrlBtn.dataset.openUrl;
+      if (window.coeditDesktop?.openSystemPrivacy) {
+        await window.coeditDesktop.openSystemPrivacy(u);
+      } else if (window.coeditDesktop?.copyText) {
+        await window.coeditDesktop.copyText(u);
+        showToast("info", "Copied System Settings URL.");
+      }
     }
   });
   settingsContent?.addEventListener("change", async (ev) => {

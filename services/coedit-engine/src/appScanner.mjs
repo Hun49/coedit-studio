@@ -20,6 +20,10 @@ const EXTRA_CREATIVE_APPS = [
   { id: "handbrake", label: "HandBrake", category: "Video", controllable: false, bins: ["HandBrakeCLI", "handbrake"], macApps: ["HandBrake.app"], winDirs: ["HandBrake"] },
   { id: "vlc", label: "VLC", category: "Media Player", controllable: false, bins: ["vlc", "vlc.exe"], macApps: ["VLC.app"], winDirs: ["VideoLAN/VLC"] },
   { id: "figma", label: "Figma", category: "Design", controllable: true, bins: ["figma"], macApps: ["Figma.app"], winDirs: ["Figma"] },
+  { id: "roblox_studio", label: "Roblox Studio", category: "3D & Game Studio", controllable: true, bins: ["RobloxStudio", "RobloxStudioBeta.exe"], macApps: ["RobloxStudio.app", "Roblox Studio.app"], winDirs: ["Roblox"] },
+  { id: "roblox", label: "Roblox Player", category: "3D & Game Capture", controllable: true, bins: ["RobloxPlayer", "RobloxPlayerBeta.exe"], macApps: ["Roblox.app"], winDirs: ["Roblox"] },
+  { id: "stick_man", label: "Stick Man 3D", category: "3D Stickman & Animation", controllable: true, bins: ["stick-man", "stick-man.exe"], macApps: ["Stick Man.app"], winDirs: [] },
+  { id: "canva", label: "Canva", category: "Design & Social", controllable: true, bins: ["Canva"], macApps: ["Canva.app"], winDirs: ["Canva"] },
   { id: "cinema4d", label: "Cinema 4D", category: "3D & Motion", controllable: true, bins: ["c4d"], macApps: ["Cinema 4D.app", "Maxon Cinema 4D 2024/Cinema 4D.app"], winDirs: ["Maxon Cinema 4D"] },
   { id: "darktable", label: "darktable", category: "Photography", controllable: true, bins: ["darktable"], macApps: ["darktable.app"], winDirs: ["darktable"] },
   { id: "logic_pro", label: "Logic Pro", category: "Audio", controllable: true, bins: [], macApps: ["Logic Pro.app"], winDirs: [] },
@@ -27,12 +31,12 @@ const EXTRA_CREATIVE_APPS = [
 ];
 
 const SKILL_DOMAINS = [
-  { id: "directing", label: "Creative Directing", description: "Story hooks, subagent direction, reviews, remakes & voice", match: ["coedit-vision-director", "coedit-directing-craft", "coedit-subagent-directing", "short-form-video-script", "hook-writer", "voice-builder"] },
-  { id: "motion", label: "Motion Graphics, Stickman & Launch", description: "HTML springs, 60fps stickman rigs, launch reels & Remotion", match: ["coedit-motion-graphics", "coedit-stickman-studio", "product-launch-motion", "coedit-remotion-motion"] },
+  { id: "directing", label: "Creative Directing", description: "Story hooks, 8-beat scripts, voiceover, subagent direction & reviews", match: ["coedit-vision-director", "coedit-directing-craft", "coedit-subagent-directing", "short-form-video-script", "hook-writer", "voice-builder", "video-directing", "video-scriptwriting", "voiceover", "narrative-design"] },
+  { id: "motion", label: "Motion Graphics, Stickman & Launch", description: "HTML springs, 2D/3D stickman rigs, viral YouTube Three.js & Remotion", match: ["coedit-motion-graphics", "coedit-stickman-studio", "directing-stickman-videos", "explainer-video", "threejs-3d-graphics", "product-launch-motion", "coedit-remotion-motion"] },
   { id: "ui_graphic", label: "UI & Graphic Design", description: "Design systems, web UI, posters, banners, slides & SVGs", match: ["coedit-ui-graphic-design", "frontend-design", "brand-guidelines", "brand-profile", "design", "design-system", "banner-design", "brand", "slides", "design-and-templates", "thumbnail-design", "carousel-writer", "coedit-image-design", "coedit-adobe-suite"] },
   { id: "genai", label: "AI Video, Image, Multi-Source & Voice", description: "NanoBanana anchors, Veo/Omni, multi-source blending & TTS", match: ["coedit-genai-media", "coedit-multisource-production", "nanobanana-prompting", "omni-prompting", "gemini-omni-flash-api", "gemini-api-dev", "gemini-api-cli", "ai-video", "veo-3", "nano-banana", "ai-voiceover", "ai-music-and-sound"] },
-  { id: "shortform", label: "Short-Form 9:16, Roblox & Editing", description: "Beat-synced cuts, Roblox Shorts/machinima, captions & NLEs", match: ["coedit-media-ffmpeg", "coedit-roblox-content", "coedit-capcut-bridge", "capcut", "captions-and-clipping", "davinci-resolve"] },
-  { id: "three_d", label: "3D & Product Renders", description: "Blender staging, lighting, cameras & previews", match: ["coedit-blender-studio", "blender-motion-state-inspection"] },
+  { id: "shortform", label: "Short-Form 9:16, Roblox & Editing", description: "Beat-synced cuts, Roblox Studio/Shorts/machinima, captions & NLEs", match: ["coedit-media-ffmpeg", "coedit-roblox-content", "roblox-brain", "roblox-studio-mcp", "roblox-development", "coedit-capcut-bridge", "capcut", "captions-and-clipping", "davinci-resolve"] },
+  { id: "three_d", label: "3D & Product Renders", description: "Blender modeling, rigging, animation, lighting, cameras & previews", match: ["coedit-blender-studio", "blender-modeling", "blender-animation", "rigging-animation", "blender-motion-state-inspection"] },
   { id: "browser", label: "Browser & Web Apps", description: "OpenCode browse MCP, Antigravity chrome-devtools & Playwright", match: ["coedit-browser-control", "chrome-devtools", "playwright-cli"] },
   { id: "vision_qa", label: "Vision & Audio QA", description: "Type-matched video/image/audio QC, frames & waveforms", match: ["coedit-visual-qa", "computer-vision-opencv"] },
   { id: "rea_mcp", label: "App Discovery (REA & MCP)", description: "Legal app probing and local Python/Node MCP builders", match: ["coedit-mcp-factory", "reverse-engineer-anything", "mcp-builder", "find-skills"] },
@@ -81,6 +85,8 @@ async function findLocalAppByGlobsAsync(appSpec, env) {
       if (await pathExistsAsync(p1)) return p1;
       const p2 = path.join(os.homedir(), "Applications", appName);
       if (await pathExistsAsync(p2)) return p2;
+      const p3 = path.join(os.homedir(), ".coedit", "tools", "apps", appName);
+      if (await pathExistsAsync(p3)) return p3;
     }
   } else if (process.platform === "win32") {
     const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(Boolean);
@@ -330,6 +336,13 @@ function resolveMcpEntryPath(cfgRoot, modArg) {
   const rel = String(modArg);
   const isNode = rel.endsWith(".mjs") || rel.endsWith(".js");
   const isDirectPy = rel.endsWith(".py");
+  if (path.isAbsolute(rel) && existsSync(rel)) {
+    return { isNode, entryPath: rel };
+  }
+  const directCandidate = path.join(cfgRoot, rel);
+  if ((isNode || isDirectPy) && existsSync(directCandidate)) {
+    return { isNode, entryPath: directCandidate };
+  }
   return {
     isNode,
     entryPath:
@@ -644,11 +657,36 @@ export async function runDeviceDiscovery(coeditRoot, { force = false, cache = nu
     const allApps = [...builtinApps, ...extraApps, ...customApps];
     const providers = getProviderKeyStatus(coeditRoot, env);
     const homeDir = os.homedir();
+    const osPermissions = pyInventory?.os_permissions || null;
+    const appSurfacesDir = path.join(coeditRoot, ".coedit", "app_surfaces");
+    const appSurfaces = [];
+    if (existsSync(appSurfacesDir)) {
+      try {
+        for (const f of readdirSync(appSurfacesDir)) {
+          if (!f.endsWith(".json") || f.startsWith(".")) continue;
+          const doc = JSON.parse(readFileSync(path.join(appSurfacesDir, f), "utf8"));
+          if (doc && doc.slug) {
+            appSurfaces.push({
+              slug: doc.slug,
+              app: doc.app,
+              recommendedTier: doc.recommended_tier,
+              fastLoadStrategy: doc.fast_load_strategy,
+              officialMcpHint: doc.official_mcp_hint || null,
+            });
+          }
+        }
+      } catch {}
+    }
     const browser = {
       opencodeBrowse: Boolean(browseBin || (await pathExistsAsync(path.join(homeDir, ".config", "opencode", "opencode.jsonc")))),
       chromeDevtools: Boolean(
         (await pathExistsAsync(path.join(homeDir, ".gemini", "config", "mcp_config.json"))) ||
           (await pathExistsAsync(path.join(homeDir, ".gemini", "config", "plugins", "chrome-devtools-plugin")))
+      ),
+      chromeCdpReady: Boolean(
+        await pathExistsAsync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") ||
+          await pathExistsAsync("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser") ||
+          existsSync(path.join(homeDir, ".coedit", "browser_cdp.json"))
       ),
       playwright: Boolean(playwrightBin || runtimes.playwright),
     };
@@ -663,6 +701,8 @@ export async function runDeviceDiscovery(coeditRoot, { force = false, cache = nu
       runtimes,
       providers,
       browser,
+      osPermissions,
+      appSurfaces,
       apps: allApps,
       workspaceProfile,
       scannedAtMs: Date.now(),

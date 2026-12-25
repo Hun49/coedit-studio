@@ -18,3 +18,12 @@ The following permissively licensed third-party skills are vendored under `.agen
 13. **`chrome-devtools`** — `ChromeDevTools/chrome-devtools-mcp` (`Apache-2.0` License)
 14. **`playwright-cli`** — `microsoft/playwright-cli` (`Apache-2.0` License)
 15. **`banner-design`**, **`brand`**, **`design`**, **`design-system`**, **`slides`** — `nextlevelbuilder/ui-ux-pro-max-skill` (`MIT` License)
+16. **`roblox-brain`**, **`roblox-studio-mcp`** — `TabooHarmony/roblox-brain` (`MIT` License)
+17. **`directing-stickman-videos`** — `doorlessai/stickman-video-director` (`MIT` License)
+18. **`explainer-video`** — `doorlessai/explainer-video` (`MIT` License; bundled runtime/styles/MCP)
+19. **`blender-modeling`**, **`blender-animation`** — `RobLe3/cc-blender-skill` (`MIT` License)
+20. **`roblox-development`**, **`video-directing`**, **`video-scriptwriting`**, **`voiceover`**, **`rigging-animation`**, **`narrative-design`**, **`threejs-3d-graphics`** — `omer-metin/skills-for-antigravity` (`Apache-2.0` License)
+
+Optional locally installed third-party creative integrations:
+- **`@chrrxs/robloxstudio-mcp`** (`MIT` License)
+- **`LynnColeArt/stickman`** (`MIT` License)

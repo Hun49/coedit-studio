@@ -117,11 +117,19 @@ server.registerTool(
     },
   },
   async ({ target }) => {
+    const surfacePath = path.join(COEDIT_ROOT, ".coedit", "app_surfaces", `${APP_NAME}.json`);
+    let cachedSurface = null;
+    if (existsSync(surfacePath)) {
+      try {
+        cachedSurface = JSON.parse(readFileSync(surfacePath, "utf8"));
+      } catch {}
+    }
     const info = {
       ok: true,
       app: APP_NAME,
       target: target || null,
       exists: target ? existsSync(path.resolve(target)) : null,
+      cachedSurface,
       note: "Extend this server with REA-verified CLI flags or schema readers.",
     };
     return {

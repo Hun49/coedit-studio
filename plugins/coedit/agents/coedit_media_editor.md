@@ -11,10 +11,17 @@ skills:
   - //.agents/skills/product-launch-motion
   - //.agents/skills/coedit-genai-media
   - //.agents/skills/coedit-directing-craft
+  - //.agents/skills/video-directing
+  - //.agents/skills/video-scriptwriting
+  - //.agents/skills/voiceover
+  - //.agents/skills/narrative-design
   - //.agents/skills/coedit-remotion-motion
   - //.agents/skills/coedit-multisource-production
   - //.agents/skills/coedit-stickman-studio
+  - //.agents/skills/directing-stickman-videos
+  - //.agents/skills/explainer-video
   - //.agents/skills/coedit-roblox-content
+  - //.agents/skills/roblox-brain
 ---
 
 # System Prompt

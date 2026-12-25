@@ -11,14 +11,13 @@ The bundled controller supports inspect/focus/click/type/hotkey actions on Windo
 
 ## Cooperative Single GUI Lock & Verification Loop
 
-1. **Consent First (Mandatory & Scoped)**:
-   - Call `get_consent_status` first. Consent ledger entries enforce scopes (`ui-and-bridge`, `ui-only`, `bridge-only`, `draft-only`, `mcp-factory`, `read-only`). Granting the broad `all-desktop-apps` wildcard authorizes desktop control across all apps lacking an explicit `granted: false` denial—tell the user clearly before requesting or recording `all-desktop-apps` instead of a narrower app grant.
+1. **Consent First & Permissions (`check_os_permissions`)**:
+   - Call `check_os_permissions` and `get_consent_status` first. If macOS Accessibility or Screen Recording is missing, surface the exact Settings URL so the user can grant it once cleanly. Consent ledger entries enforce scopes (`ui-and-bridge`, `ui-only`, `bridge-only`, `draft-only`, `mcp-factory`, `read-only`). Granting the broad `all-desktop-apps` wildcard authorizes desktop control across all apps lacking an explicit `granted: false` denial—tell the user clearly before requesting or recording `all-desktop-apps` instead of a narrower app grant.
 2. **Coordinate Parallel Agents via Single GUI Lock**:
-   - Only one workflow may drive foreground focus, keyboard, or cursor at a time. Multi-step UI sequences MUST call `acquire_ui_lock` with a distinct `workflow_id`, pass `workflow_id` to `focus_window` / `click_element` / `type_text` / `send_hotkey`, and call `release_ui_lock` with that matching `workflow_id` (or `force=True` when recovering an abandoned lock). Both the lock mutex and damaged lock files fail closed.
-3. **Never Blind-Click Coordinates**:
-   - Run `list_windows` -> `inspect_ui_tree` to target Accessibility controls by name or role first.
-   - Use verified screen coordinates only after capturing a fresh screenshot via `coedit-vision` (`capture_window_and_diff`).
-4. **Look -> Act -> Wait -> Verify**:
-   - Capture before-state screenshot -> perform one bounded action -> wait briefly -> run `capture_window_and_diff` to confirm the expected screen state change.
+   - Only one workflow may drive foreground focus, keyboard, or cursor at a time. Multi-step UI sequences MUST call `acquire_ui_lock` with a distinct `workflow_id`, pass `workflow_id` to `focus_window` / `open_file_in_app` / `run_ui_macro` / `click_element` / `type_text` / `send_hotkey`, and call `release_ui_lock` with that matching `workflow_id` (or `force=True` when recovering an abandoned lock). Both the lock mutex and damaged lock files fail closed.
+3. **Never Slow-Navigate Dialogs or Blind-Click**:
+   - Use `open_file_in_app` (`open -a` / direct OS handler) to load files in seconds instead of Finder/Explorer `Cmd+O` dialogs.
+   - Use `run_ui_macro` to batch deterministic `[focus -> open_file -> click/type/hotkey -> wait_export]` sequences cleanly under one lock.
+   - Run `list_windows` -> `inspect_ui_tree` (native macOS `coedit_ax` / Windows UIA) to target elements with real bounding-box `[x, y, w, h]` coordinates in milliseconds, and capture before/after screenshots via `capture_window_and_diff` cleanly.
 5. **Zero-Tamper Rule**:
    - Never bypass license prompts, login screens, UAC/admin dialogs, or modify application executables. Pause and ask the user to complete sign-in or license prompts directly.

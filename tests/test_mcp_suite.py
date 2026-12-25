@@ -1154,3 +1154,147 @@ def test_extract_audio_and_media_proxy(tmp_path: Path, monkeypatch) -> None:
 
     bad_proxy_esc = media.create_media_proxy(str(large_clip), str(tmp_path / "esc_proxy.mp4"))
     assert bad_proxy_esc["ok"] is False and bad_proxy_esc["error"] == "unsafe_path_outside_project"
+
+
+def test_pc_control_os_permissions_fast_open_macro_and_surface_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify OS permission checks, direct file opening, batched UI macros, browser CDP gating, and .coedit/app_surfaces caching."""
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+    (tmp_path / ".coedit").mkdir(parents=True, exist_ok=True)
+    mcp_tpl_src = REPO_ROOT / "mcp-servers" / "templates"
+    (tmp_path / "mcp-servers").mkdir(parents=True, exist_ok=True)
+    shutil.copytree(mcp_tpl_src, tmp_path / "mcp-servers" / "templates", dirs_exist_ok=True)
+
+    from common.consent_store import set_user_consent
+    from coedit_bootstrap import server as boot
+    from coedit_pc_control import server as pc
+
+    perms = pc.check_os_permissions()
+    assert perms["ok"] is True
+    assert perms["platform"] in ("darwin", "win32", "linux")
+
+    sample_file = tmp_path / "demo.mp4"
+    sample_file.write_bytes(b"0" * 64)
+    sym_file = tmp_path / "sym.mp4"
+    sym_file.symlink_to(sample_file)
+
+    assert pc.open_file_in_app("CapCut", str(sample_file))["error"] == "consent_required"
+    set_user_consent("CapCut", True, scope="ui-and-bridge")
+    assert pc.open_file_in_app("CapCut", str(tmp_path / "missing.mp4"))["error"] == "file_not_found"
+    assert pc.open_file_in_app("CapCut", str(sym_file))["error"] == "unsafe_symlink"
+
+    monkeypatch.setattr(pc, "_open_file_os", lambda app_name, resolved_file: {"ok": True, "app_name": app_name})
+    monkeypatch.setattr(pc, "list_windows", lambda: {"ok": True, "windows": [{"name": "CapCut", "pid": 42}]})
+    monkeypatch.setattr(pc, "focus_window", lambda app_name, workflow_id="": {"ok": True, "app_name": app_name})
+    op = pc.open_file_in_app("CapCut", str(sample_file), wait_ready_sec=1.0)
+    assert op["ok"] is True and op["window_ready"] is True
+
+    exp_dir = tmp_path / "exports"
+    exp_dir.mkdir(parents=True, exist_ok=True)
+
+    def _fake_hotkey(app_name: str, keys: list[str], workflow_id: str = "") -> dict[str, Any]:
+        (exp_dir / "rendered.mp4").write_bytes(b"mp4bytes")
+        return {"ok": True, "sent": keys}
+
+    monkeypatch.setattr(pc, "send_hotkey", _fake_hotkey)
+    from coedit_vision import server as vision
+
+    mid_shot = tmp_path / "mid_shot.png"
+    capture_calls: list[str] = []
+
+    def _fake_capture(output_png: str, window_title: str = "", previous_png: str = "") -> dict[str, Any]:
+        capture_calls.append(output_png)
+        Path(output_png).write_bytes(b"\x89PNG\r\n\x1a\n")
+        return {"ok": True, "output_png": output_png}
+
+    monkeypatch.setattr(vision, "capture_window_and_diff", _fake_capture)
+    mac = pc.run_ui_macro(
+        "CapCut",
+        steps=[
+            {"op": "focus"},
+            {"op": "open_file", "file_path": str(sample_file)},
+            {"op": "wait_ms", "ms": 20},
+            {"op": "screenshot"},
+            {"op": "hotkey", "keys": ["command", "e"]},
+            {"op": "wait_export", "export_dir": str(exp_dir), "timeout_sec": 3.0},
+        ],
+        screenshot_after_png=str(mid_shot),
+        export_dir=str(exp_dir),
+    )
+    assert mac["ok"] is True
+    assert mac["steps_completed"] == 6
+    assert capture_calls == [str(mid_shot)]
+    assert mac["after_screenshot"]["output_png"] == str(mid_shot)
+    assert str(exp_dir.resolve() / "rendered.mp4") == mac["exported_file"]
+
+    bad_mac = pc.run_ui_macro("CapCut", steps=[{"op": "focus"}, {"op": "unknown_step"}])
+    assert bad_mac["ok"] is False and bad_mac["failed_step"] == 1
+
+    # Browser CDP gating: read actions allowed without consent, write actions require 'browser' consent
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        unused_port = sock.getsockname()[1]
+
+    assert pc.browser_session_action(action="invalid_op")["error"] == "unsupported_browser_action"
+    assert pc.browser_session_action(action="open_url", url="https://example.com")["error"] == "consent_required"
+    st = pc.browser_session_action(action="status", port=unused_port)
+    assert st["ok"] is True and st["connected"] is False
+    set_user_consent("browser", True, scope="ui-and-bridge")
+    bad_scheme = pc.browser_session_action(action="open_url", url="javascript:alert(1)", headless=True, port=unused_port)
+    assert bad_scheme["error"] == "unsupported_url_scheme"
+
+    # probe_app_surface caches .coedit/app_surfaces/<slug>.json and scaffold exposes rich open_media_file/run_app_macro
+    probed = boot.probe_app_surface(sys.executable)
+    assert probed["ok"] is True
+    assert probed.get("fast_load_strategy")
+    assert Path(probed["surface_cache_path"]).is_file()
+
+    set_user_consent("mytool", True, scope="mcp-factory")
+    set_user_consent("MyTool", True, scope="ui-and-bridge")
+    scaf = boot.scaffold_and_register_mcp("MyTool", Path(sys.executable).name, register_everywhere=False, include_ui_sync=True)
+    assert scaf["ok"] is True and scaf["handshake_passed"] is True
+    gen_code = (tmp_path / "mcp-servers" / "custom" / "mytool_mcp" / "server.py").read_text(encoding="utf-8")
+    assert "def open_media_file(" in gen_code and "def run_app_macro(" in gen_code
+
+
+def test_roblox_stickman_surface_discovery_and_presets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Roblox Studio / Stick Man built-in MCP detection and upgraded story templates & presets."""
+    monkeypatch.setenv("COEDIT_ROOT", str(tmp_path))
+    (tmp_path / ".coedit").mkdir(parents=True, exist_ok=True)
+    from coedit_bootstrap import server as boot
+
+    fake_studio = tmp_path / "RobloxStudio.app"
+    studio_mcp = fake_studio / "Contents" / "MacOS" / "StudioMCP"
+    studio_mcp.parent.mkdir(parents=True, exist_ok=True)
+    studio_mcp.write_bytes(b"#!/bin/sh\n")
+
+    fake_stick = tmp_path / "Stick Man.app"
+    stick_bin = fake_stick / "Contents" / "MacOS" / "stick-man"
+    stick_bin.parent.mkdir(parents=True, exist_ok=True)
+    stick_bin.write_bytes(b"#!/bin/sh\n")
+
+    p_studio = boot.probe_app_surface(str(fake_studio))
+    assert p_studio["ok"] is True
+    assert "builtin_mcp_server" in p_studio["surfaces"]
+    assert p_studio["recommended_tier"] == "Tier 1 (CLI / Built-in MCP Bridge)"
+    assert p_studio["details"]["builtin_mcp_command"] == str(studio_mcp)
+
+    p_stick = boot.probe_app_surface(str(fake_stick))
+    assert p_stick["ok"] is True
+    assert "builtin_mcp_server" in p_stick["surfaces"]
+    assert "--mcp" in p_stick["details"]["builtin_mcp_command"]
+
+    presets = json.loads((REPO_ROOT / "presets" / "defaults.json").read_text(encoding="utf-8"))
+    assert "viral-word-pop" in presets["captions"]
+    assert "roblox-vibrant" in presets["color_looks"]
+    assert "stickman-noir-slate" in presets["color_looks"]
+    assert "roblox-blockbuster" in presets["motion_themes"]
+    assert "stickman-neon-3d" in presets["motion_themes"]
+
+    catalog = json.loads((REPO_ROOT / "templates" / "catalog.json").read_text(encoding="utf-8"))
+    tpl_ids = {t["id"]: t for t in catalog["templates"]}
+    assert "stickman_story_9x16" in tpl_ids
+    assert "roblox_story_9x16" in tpl_ids
+    assert (REPO_ROOT / tpl_ids["stickman_story_9x16"]["file"]).is_file()
+    assert (REPO_ROOT / tpl_ids["roblox_story_9x16"]["file"]).is_file()

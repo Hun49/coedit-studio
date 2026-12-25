@@ -71,6 +71,8 @@ const PC_CONTROL_WRITE_OPS = [
   "type_text",
   "send_hotkey",
   "focus_window",
+  "open_file_in_app",
+  "run_ui_macro",
   "sync_with_capcut_ui",
   "create_or_update_draft",
   "sync_adobe_ui",
@@ -80,9 +82,12 @@ const PC_CONTROL_WRITE_OPS = [
   "install_official_bridge",
   "run_app_cli",
   "sync_ui_and_verify",
+  "open_media_file",
+  "run_app_macro",
 ];
 
 const CONDITIONAL_WRITE_OPS = [
+  "browser_session_action",
   "run_blender_script",
   "render_blender_preview",
   "stage_and_render_preview",
@@ -127,6 +132,7 @@ const READ_ONLY_MCP_OP_RE = /^(healthcheck|inspect_|discover_|list_|get_|probe_|
 const PC_CONTROL_READ_OPS = [
   "list_windows",
   "inspect_ui_tree",
+  "check_os_permissions",
   "get_consent_status",
   "get_ui_lock_status",
   "acquire_ui_lock",
@@ -218,6 +224,10 @@ function matchedOpName(toolName, ops) {
 }
 
 function isConditionallyGatedWrite(toolName, args) {
+  if (matchesAnyOp(toolName, ["browser_session_action"])) {
+    const act = String(args?.action || "status").trim().toLowerCase();
+    return ["open_url", "upload_file", "click_text", "screenshot"].includes(act);
+  }
   if (matchesAnyOp(toolName, ["run_blender_script"])) {
     return args?.prefer_live !== false;
   }
@@ -349,6 +359,7 @@ function isShellGovernanceTamper(cmdLine) {
 
 function extractAppName(toolName, args, parsed = { serverSlug: "", opName: "" }) {
   const lowerTool = toolName.toLowerCase();
+  if (lowerTool.includes("browser_session_action")) return "browser";
   const explicit = args?.app_name || args?.app || args?.target_app || args?.product;
   if (explicit) return String(explicit).trim().toLowerCase();
   if (lowerTool.includes("photoshop")) return "photoshop";

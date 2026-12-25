@@ -10,7 +10,7 @@ Run this protocol **before** modifying files, rendering media, or touching deskt
 ## Steps
 
 1. **Run `coedit_preflight_check`** (from `coedit-bootstrap`):
-   - Confirms active workspace root, Python/`uv`, Node, `ffmpeg`/`ffprobe`, `faster-whisper`, `rea`, UI lock state (`ui_lock`), platform UI capabilities (`pc_control_mode`), and detected creative apps.
+   - Confirms active workspace root, Python/`uv`, Node, `ffmpeg`/`ffprobe`, `faster-whisper`, `rea`, UI lock state (`ui_lock`), platform UI capabilities (`pc_control_mode`), OS Accessibility/Screen Recording status (`os_permissions`), and detected creative apps.
    - Writes `.coedit/preflight.json` so session hooks know preflight completed.
    - Interpret `blocked` as core prerequisites missing (`python`, `ffmpeg`, `ffprobe`) and `ready_with_warnings` as optional tools, Linux UI limitations, or REA CLI health needing attention. Config/CLI readiness does not prove REA MCP tools are attached in the live host session.
 2. **Check REA Readiness (when app inspection or macOS UI control is needed)**:

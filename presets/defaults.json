@@ -22,6 +22,16 @@
       "alignment": 2,
       "margin_v": 430
     },
+    "viral-word-pop": {
+      "font": "Montserrat-Black",
+      "font_size": 66,
+      "primary_colour": "&H0000E5FF",
+      "outline_colour": "&H000B0B10",
+      "outline": 6,
+      "shadow": 4,
+      "alignment": 5,
+      "margin_v": 520
+    },
     "minimal-cinema": {
       "font": "Inter-Medium",
       "font_size": 44,
@@ -45,6 +55,12 @@
     },
     "soft-pastel": {
       "ffmpeg_vf": "eq=contrast=0.96:saturation=0.92:brightness=0.03:gamma=1.05"
+    },
+    "roblox-vibrant": {
+      "ffmpeg_vf": "eq=contrast=1.12:saturation=1.26:brightness=0.02,unsharp=5:5:0.55:5:5:0.0"
+    },
+    "stickman-noir-slate": {
+      "ffmpeg_vf": "eq=contrast=1.18:saturation=0.88:brightness=-0.03,colorbalance=rs=-0.04:gs=-0.01:bs=0.05:rh=0.02:bh=0.04"
     }
   },
   "audio_targets": {
@@ -84,6 +100,30 @@
       "text": "#0F172A",
       "muted": "#475569",
       "accent": "#2563EB"
+    },
+    "roblox-blockbuster": {
+      "bg": "#0F172A",
+      "bg2": "#1E293B",
+      "surface": "rgba(56,189,248,0.12)",
+      "text": "#F8FAFC",
+      "muted": "#CBD5E1",
+      "accent": "#22D3EE"
+    },
+    "stickman-paper": {
+      "bg": "#F7F4EB",
+      "bg2": "#ECE5D3",
+      "surface": "rgba(26,25,23,0.06)",
+      "text": "#181715",
+      "muted": "#57534E",
+      "accent": "#EA580C"
+    },
+    "stickman-neon-3d": {
+      "bg": "#070B14",
+      "bg2": "#111A2E",
+      "surface": "rgba(56,189,248,0.10)",
+      "text": "#F8FAFC",
+      "muted": "#94A3B8",
+      "accent": "#FACC15"
     }
   },
   "banner_layouts": {

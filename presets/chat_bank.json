@@ -17,8 +17,16 @@
       "Ratio quick guide: 9:16 fills full phone screens on TikTok/Reels/Shorts, while 16:9 works best for YouTube videos and channel banners."
     ],
     "suggest_style_templates": [
-      "Great starter directions: Kinetic Dark (launch_card_9x16) for crisp high-contrast reveals, Warm Gold (chapter_reel_9x16) for rich cinematic beats, Neon Launch (stat_callout_9x16) for hype energy, or Clean Editorial (promo_card_square_portrait).",
-      "We have ready motion & banner starters like launch_card_9x16, chapter_reel_9x16, stat_callout_9x16, youtube_banner_16x9, and promo_card_square_portrait — pick a mood and we can customize it."
+      "Great starter directions: Kinetic Dark (launch_card_9x16) for crisp high-contrast reveals, Warm Gold (chapter_reel_9x16) for rich cinematic beats, Neon Launch (stat_callout_9x16) for hype energy, 3D Stickman Story (stickman_story_9x16) for 8-beat faceless storytelling, Roblox Story (roblox_story_9x16) for R6/R15 block-world stories, or Clean Editorial (promo_card_square_portrait).",
+      "We have ready motion & banner starters like stickman_story_9x16, roblox_story_9x16, launch_card_9x16, chapter_reel_9x16, stat_callout_9x16, youtube_banner_16x9, and promo_card_square_portrait — pick a mood and we can customize it."
+    ],
+    "suggest_roblox_story": [
+      "For viral Roblox story Shorts, let's build an 8-beat hook-to-loop script (cut every 2 seconds) using R6/R15 Blender renders or StudioMCP gameplay, bold yellow/cyan captions, and punchy SFX!",
+      "Roblox Story workflow ready: pick gameplay captures or StudioMCP builds, pose R6/R15 avatars in Blender or stickman cutaways, mix multi-voice narration at -14 LUFS, and burn word-pop captions."
+    ],
+    "suggest_stickman_3d": [
+      "For viral 3D Stickman Shorts (Rick's Clips / explainer style), we can combine 8-beat storytelling, continuous camera push/orbit cuts every 2 seconds, deep narrator voiceover, whoosh/pop Foley, and Stick Man .glb / Blender or Three.js/SVG rigs.",
+      "Pick a Stickman vibe: Dark 3D Slate (neon highlights + dramatic mystery), Paper Whiteboard (dry comedy + snappy hand props), or Blender 3D / Three.js isometric sets."
     ],
     "clip_ingested_summary": [
       "I looked over {clip_name} ({duration}): {audio_note} {captions_note} Want to cut it to the beats, keep original dialogue/captions, or swap in a cleaner track?",
@@ -54,7 +62,9 @@
       "Kinetic Dark (bold, high-contrast, modern)",
       "Warm Gold (cinematic, glowing, editorial)",
       "Neon Launch (electric, crisp, high-energy)",
-      "Clean Editorial (minimal, light, spacious)"
+      "Clean Editorial (minimal, light, spacious)",
+      "3D Stickman Mystery (deep slate, glowing ink, 2s camera cuts)",
+      "Roblox Blockbuster Story (vibrant cyan/amber voxel staging)"
     ],
     "audio_options": [
       "keep original clip audio",

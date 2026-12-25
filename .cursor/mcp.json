@@ -35,6 +35,10 @@
     "coedit-genai": {
       "command": "node",
       "args": ["scripts/run_mcp.mjs", "coedit_genai"]
+    },
+    "explainer-video-studio": {
+      "command": "node",
+      "args": [".agents/skills/explainer-video/core/mcp/server.mjs"]
     }
   }
 }

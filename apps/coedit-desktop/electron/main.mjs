@@ -944,6 +944,17 @@ function registerIpcHandlers() {
     return !errMsg;
   });
 
+  ipcMain.handle("coedit:open-system-privacy", async (_ev, requestedUrl) => {
+    const allowed = new Set([
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    ]);
+    const raw = String(requestedUrl || "").trim();
+    if (!allowed.has(raw)) return false;
+    await shell.openExternal(raw);
+    return true;
+  });
+
   ipcMain.handle("coedit:install-update", async (_ev, requestedPath) => {
     if (!engineInstance) return { ok: false, error: "engine_unavailable" };
     const root = engineInstance.getCoeditRoot();

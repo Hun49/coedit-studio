@@ -46,6 +46,11 @@
       "type": "local",
       "command": ["node", "scripts/run_mcp.mjs", "coedit_genai"],
       "enabled": true
+    },
+    "explainer-video-studio": {
+      "type": "local",
+      "command": ["node", ".agents/skills/explainer-video/core/mcp/server.mjs"],
+      "enabled": true
     }
   }
 }

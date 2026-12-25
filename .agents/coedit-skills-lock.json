@@ -272,6 +272,97 @@
       "license": "MIT",
       "files_count": 7,
       "sha256": "cd7f8addf6a51a87d687a445159914476c63814b0b5eeb0ee7c3be50d64a5d48"
+    },
+    {
+      "name": "roblox-brain",
+      "source_repo": "TabooHarmony/roblox-brain",
+      "license": "MIT",
+      "files_count": 25,
+      "sha256": "9302906133faae183a26e438416a87c1fceb657908adcecd8b800efb794f153a"
+    },
+    {
+      "name": "roblox-studio-mcp",
+      "source_repo": "TabooHarmony/roblox-brain",
+      "license": "MIT",
+      "files_count": 2,
+      "sha256": "44f841f55deea3daff0a9dc8e4136fd91c63d112727934b24584ed746c83fc87"
+    },
+    {
+      "name": "directing-stickman-videos",
+      "source_repo": "doorlessai/stickman-video-director",
+      "license": "MIT",
+      "files_count": 291,
+      "sha256": "421abef40e8ad4321a3f751e37e56eec68c631cbd149755e6c19fffc1a160ecd"
+    },
+    {
+      "name": "explainer-video",
+      "source_repo": "doorlessai/explainer-video",
+      "license": "MIT",
+      "files_count": 70,
+      "sha256": "1724fe3320c856834f9e49025d43ddcc0d3b46a404722bcd11a4b4f6ecb5b28e"
+    },
+    {
+      "name": "blender-modeling",
+      "source_repo": "RobLe3/cc-blender-skill",
+      "license": "MIT",
+      "files_count": 10,
+      "sha256": "49eea5ea08f29b9b020f1f379a15cf7a45228f31dc916e163a662f5c03f86310"
+    },
+    {
+      "name": "blender-animation",
+      "source_repo": "RobLe3/cc-blender-skill",
+      "license": "MIT",
+      "files_count": 11,
+      "sha256": "9cfb7a49ab778f2f46617b5b33d67d1a0190cce1e7418a933670fe6f0f842755"
+    },
+    {
+      "name": "roblox-development",
+      "source_repo": "omer-metin/skills-for-antigravity",
+      "license": "Apache-2.0",
+      "files_count": 5,
+      "sha256": "109f05ac8bd49547f109e2c62e1311e55b0c3282b7c579b05d0fb774ea961503"
+    },
+    {
+      "name": "video-directing",
+      "source_repo": "omer-metin/skills-for-antigravity",
+      "license": "Apache-2.0",
+      "files_count": 5,
+      "sha256": "6195096632fcc94953e916ad1625c6b46a3495677b16d1c8971b3ebfdfbc9b7b"
+    },
+    {
+      "name": "video-scriptwriting",
+      "source_repo": "omer-metin/skills-for-antigravity",
+      "license": "Apache-2.0",
+      "files_count": 5,
+      "sha256": "e6bb7a790624b020f61aac91e63fffa3491af1818d537e901403178ded776a4d"
+    },
+    {
+      "name": "voiceover",
+      "source_repo": "omer-metin/skills-for-antigravity",
+      "license": "Apache-2.0",
+      "files_count": 5,
+      "sha256": "d3fd52aba8b36bf22707dda79c8eb1a05b582565118d4d05866ec322ecfbacdc"
+    },
+    {
+      "name": "rigging-animation",
+      "source_repo": "omer-metin/skills-for-antigravity",
+      "license": "Apache-2.0",
+      "files_count": 5,
+      "sha256": "8c1e99a0cc2a24bed732423028d28cdd5404b13372593c88d35b0267ebf30649"
+    },
+    {
+      "name": "narrative-design",
+      "source_repo": "omer-metin/skills-for-antigravity",
+      "license": "Apache-2.0",
+      "files_count": 5,
+      "sha256": "860c7df037cae04f55bb2688e428284e0d907bab0d88933bdf147dcfeddee041"
+    },
+    {
+      "name": "threejs-3d-graphics",
+      "source_repo": "omer-metin/skills-for-antigravity",
+      "license": "Apache-2.0",
+      "files_count": 5,
+      "sha256": "11f70499ab4b28d1f0adc9ccf64408a6de3b5f3cb6b9ba68d3c6d79224b2d176"
     }
   ]
 }

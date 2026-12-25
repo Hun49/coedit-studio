@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Viral 3D Stickman Story 9:16</title>
+<style>
+  :root {
+    --bg: #070B14;
+    --bg2: #111A2E;
+    --surface: rgba(56,189,248,0.10);
+    --text: #F8FAFC;
+    --muted: #94A3B8;
+    --accent: #FACC15;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 34%, var(--bg2) 0%, var(--bg) 76%);
+    color: var(--text);
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  svg { width: 100%; height: 100%; display: block; }
+  .pill {
+    position: absolute; top: 230px; left: 50%; transform: translateX(-50%);
+    padding: 12px 26px; border-radius: 999px;
+    background: var(--surface); border: 1.5px solid var(--accent);
+    color: var(--accent); font-size: 24px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
+  }
+  .hook-box {
+    position: absolute; top: 315px; left: 70px; right: 70px; text-align: center;
+  }
+  h1 {
+    font-size: 76px; line-height: 1.04; font-weight: 900; letter-spacing: -0.03em;
+    text-shadow: 0 8px 32px rgba(0,0,0,0.65);
+  }
+  .cap-word {
+    position: absolute; left: 80px; right: 80px; bottom: 500px; text-align: center;
+    font-size: 56px; font-weight: 900; color: var(--accent);
+    text-shadow: 0 6px 24px rgba(0,0,0,0.85);
+  }
+  .cta {
+    position: absolute; bottom: 410px; left: 50%; transform: translateX(-50%);
+    padding: 14px 30px; border-radius: 14px; background: var(--surface);
+    border: 1px solid rgba(255,255,255,0.18); font-size: 26px; font-weight: 700; color: var(--muted);
+  }
+</style>
+</head>
+<body>
+<script id="coedit-slots" type="application/json">{"badge":"8-BEAT STORY","headline":"HE REFUSED TO LEAVE","subheadline":"Nobody noticed the timer until second four","cta":"WAIT FOR THE TWIST","bg":"#070B14","bg2":"#111A2E","surface":"rgba(56,189,248,0.10)","text":"#F8FAFC","muted":"#94A3B8","accent":"#FACC15"}</script>
+<div class="pill" id="badge">8-BEAT STORY</div>
+<div class="hook-box"><h1 id="headline">HE REFUSED TO LEAVE</h1></div>
+<svg id="stage" viewBox="0 0 1080 1920" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="floorGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0" />
+    </radialGradient>
+    <filter id="rim" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#38BDF8" flood-opacity="0.55" />
+    </filter>
+  </defs>
+  <g id="camGroup">
+    <ellipse cx="540" cy="1290" rx="340" ry="70" fill="url(#floorGlow)" />
+    <g id="gridLines" opacity="0.22"></g>
+    <g id="stickHero" filter="url(#rim)"></g>
+  </g>
+</svg>
+<div class="cap-word" id="subheadline">Nobody noticed the timer until second four</div>
+<div class="cta" id="cta">WAIT FOR THE TWIST</div>
+<script>
+(() => {
+  const slotsEl = document.getElementById("coedit-slots");
+  const root = document.documentElement;
+  function applySlots(nextSlots) {
+    const s = nextSlots || JSON.parse(slotsEl.textContent || "{}");
+    for (const [k, cssVar] of [["bg","--bg"],["bg2","--bg2"],["surface","--surface"],["text","--text"],["muted","--muted"],["accent","--accent"]]) {
+      if (s[k]) root.style.setProperty(cssVar, s[k]);
+    }
+    for (const id of ["badge","headline","subheadline","cta"]) {
+      const el = document.getElementById(id);
+      if (el && s[id] !== undefined) el.textContent = String(s[id]);
+    }
+  }
+  window.__coeditApplySlots = applySlots;
+  applySlots();
+
+  const gLines = document.getElementById("gridLines");
+  for (let i = -5; i <= 5; i++) {
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", String(540 + i * 38));
+    line.setAttribute("y1", "1130");
+    line.setAttribute("x2", String(540 + i * 160));
+    line.setAttribute("y2", "1460");
+    line.setAttribute("stroke", "#94A3B8");
+    line.setAttribute("stroke-width", "2");
+    gLines.appendChild(line);
+  }
+
+  const BEATS = [
+    { t: 0.0, camScale: 1.04, camX: 0, camY: -10, lean: -6, armR: -140, armL: 65, legSpread: 44 },
+    { t: 2.0, camScale: 1.18, camX: -40, camY: -45, lean: 14, armR: -230, armL: -40, legSpread: 68 },
+    { t: 4.0, camScale: 1.10, camX: 45, camY: -20, lean: -16, armR: -260, armL: -250, legSpread: 82 },
+    { t: 6.0, camScale: 1.24, camX: 0, camY: -55, lean: 18, armR: -195, armL: 110, legSpread: 55 },
+  ];
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const easeOut = (v) => 1 - Math.pow(1 - clamp01(v), 3);
+
+  function renderFrame(tSec) {
+    const t = Number(tSec) || 0;
+    let idx = 0;
+    for (let i = 0; i < BEATS.length; i++) if (t >= BEATS[i].t) idx = i;
+    const prev = BEATS[Math.max(0, idx - 1)];
+    const cur = BEATS[idx];
+    const k = idx === 0 ? 1 : easeOut((t - cur.t) / 0.35);
+    const orbitX = Math.sin(t * 1.15) * 18;
+    const camScale = lerp(prev.camScale, cur.camScale, k);
+    const camX = lerp(prev.camX, cur.camX, k) + orbitX;
+    const camY = lerp(prev.camY, cur.camY, k);
+    document.getElementById("camGroup").setAttribute(
+      "transform",
+      `translate(540,1040) scale(${camScale.toFixed(3)}) translate(${(-540 + camX).toFixed(1)},${(-1040 + camY).toFixed(1)})`
+    );
+
+    const bob = Math.sin(t * 5.2) * 8;
+    const cx = 540;
+    const groundY = 1280;
+    const hipY = groundY - 175 + bob;
+    const lean = lerp(prev.lean, cur.lean, k);
+    const shX = cx + lean;
+    const shY = hipY - 175;
+    const headX = shX + lean * 0.25;
+    const headY = shY - 68;
+    const rArm = lerp(prev.armR, cur.armR, k);
+    const lArm = lerp(prev.armL, cur.armL, k);
+    const leg = lerp(prev.legSpread, cur.legSpread, k);
+    const accent = getComputedStyle(root).getPropertyValue("--accent").trim() || "#FACC15";
+    const textCol = getComputedStyle(root).getPropertyValue("--text").trim() || "#F8FAFC";
+    document.getElementById("stickHero").innerHTML = `
+      <g stroke="${textCol}" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <line x1="${cx}" y1="${hipY}" x2="${cx - leg}" y2="${groundY}" />
+        <line x1="${cx}" y1="${hipY}" x2="${cx + leg}" y2="${groundY}" />
+        <line x1="${cx}" y1="${hipY}" x2="${shX}" y2="${shY}" />
+        <line x1="${shX}" y1="${shY + 18}" x2="${shX - 110}" y2="${shY + 90 + lArm * 0.35}" />
+        <line x1="${shX}" y1="${shY + 18}" x2="${shX + 125}" y2="${shY + 80 + rArm * 0.4}" stroke="${accent}" />
+        <circle cx="${headX}" cy="${headY}" r="58" fill="#0B1220" stroke="${textCol}" stroke-width="18" />
+        <circle cx="${headX + 18}" cy="${headY - 8}" r="7" fill="${accent}" stroke="none" />
+      </g>`;
+  }
+
+  window.__coeditSeek = window.seek = renderFrame;
+  renderFrame(2.2);
+})();
+</script>
+</body>
+</html>

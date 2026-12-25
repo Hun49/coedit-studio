@@ -727,16 +727,44 @@ def inspect_audio_qc(audio_path: str) -> dict[str, Any]:
 def _macos_window_rect(window_title: str) -> tuple[int, int, int, int] | None:
     if not window_title.strip():
         return None
+    # Prefer the cached native coedit_ax helper when available for millisecond window lookup across multi-window apps.
+    try:
+        ax_bin = Path.home() / ".coedit" / "tools" / "bin" / "coedit_ax"
+        if ax_bin.is_file():
+            ax_res = subprocess.run([str(ax_bin), "rect", window_title], capture_output=True, text=True, timeout=4)
+            if ax_res.returncode == 0 and ax_res.stdout.strip().startswith("{"):
+                data = json.loads(ax_res.stdout)
+                r = data.get("rect")
+                if data.get("ok") and isinstance(r, list) and len(r) == 4 and int(r[2]) > 20 and int(r[3]) > 20:
+                    return int(r[0]), int(r[1]), int(r[2]), int(r[3])
+    except Exception:
+        pass
     safe = window_title.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
     script = f'''
 tell application "System Events"
   set procs to every process whose background only is false and name contains "{safe}"
   if (count of procs) < 1 then return ""
   tell item 1 of procs
-    if (count of windows) < 1 then return ""
-    set p to position of window 1
-    set s to size of window 1
-    return (item 1 of p as text) & "," & (item 2 of p as text) & "," & (item 1 of s as text) & "," & (item 2 of s as text)
+    set winCount to count of windows
+    if winCount < 1 then return ""
+    set bestArea to 0
+    set bestCoords to ""
+    repeat with w in windows
+      try
+        set p to position of w
+        set s to size of w
+        set ww to (item 1 of s as integer)
+        set hh to (item 2 of s as integer)
+        if ww > 20 and hh > 20 then
+          set area to ww * hh
+          if area > bestArea then
+            set bestArea to area
+            set bestCoords to (item 1 of p as text) & "," & (item 2 of p as text) & "," & (ww as text) & "," & (hh as text)
+          end if
+        end if
+      end try
+    end repeat
+    return bestCoords
   end tell
 end tell
 '''

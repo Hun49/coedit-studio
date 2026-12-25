@@ -58,7 +58,12 @@ from common.project_store import (
 
 mcp = MCPServer("coedit-bootstrap")
 
-UI_SYNC_IMPORT_BLOCK = """from coedit_pc_control.server import focus_window, inspect_ui_tree
+UI_SYNC_IMPORT_BLOCK = """from coedit_pc_control.server import (
+    focus_window,
+    inspect_ui_tree,
+    open_file_in_app as _pc_open_file,
+    run_ui_macro as _pc_run_macro,
+)
 from coedit_vision.server import capture_window_and_diff"""
 
 UI_SYNC_TOOL_BLOCK = """
@@ -89,6 +94,39 @@ def sync_ui_and_verify(screenshot_png: str, inspect_tree: bool = False, workflow
     finally:
         if not workflow_id:
             release_ui_lock(workflow_id=resolved_wf)
+
+
+@mcp.tool()
+def open_media_file(file_path: str, wait_ready_sec: float = 12.0, workflow_id: str = "") -> dict[str, Any]:
+    \"\"\"Open or import a file directly into __APP_TITLE__ via cached surface strategy without slow file dialogs.\"\"\"
+    blocked = _require_consent()
+    if blocked:
+        return blocked
+    return _pc_open_file(APP_TITLE, file_path=file_path, wait_ready_sec=wait_ready_sec, workflow_id=workflow_id)
+
+
+@mcp.tool()
+def run_app_macro(
+    steps: list[dict[str, Any]],
+    screenshot_before_png: str = "",
+    screenshot_after_png: str = "",
+    export_dir: str = "",
+    export_timeout_sec: float = 45.0,
+    workflow_id: str = "",
+) -> dict[str, Any]:
+    \"\"\"Execute a deterministic multi-step workflow macro inside __APP_TITLE__ with optional screenshots & export watch.\"\"\"
+    blocked = _require_consent()
+    if blocked:
+        return blocked
+    return _pc_run_macro(
+        APP_TITLE,
+        steps=steps,
+        workflow_id=workflow_id,
+        screenshot_before_png=screenshot_before_png,
+        screenshot_after_png=screenshot_after_png,
+        export_dir=export_dir,
+        export_timeout_sec=export_timeout_sec,
+    )
 """
 
 
@@ -219,6 +257,15 @@ def coedit_preflight_check(client: str = "antigravity", force_refresh: bool = Fa
         warnings.append("rea_doctor")
     if is_linux():
         warnings.append("linux_pc_control_limited")
+    os_permissions: dict[str, Any] = {"ok": True, "platform": inventory["platform"], "ready": True}
+    if not is_linux():
+        try:
+            from coedit_pc_control.server import check_os_permissions
+            os_permissions = check_os_permissions()
+            if os_permissions.get("ok") and not os_permissions.get("ready"):
+                warnings.append("os_permissions_needed")
+        except Exception:
+            pass
     browser_caps = detect_browser_capabilities(force_refresh=force_refresh)
     gemini_key_set = bool(resolve_coedit_secret("GEMINI_API_KEY"))
     genai_sdk_ok = safe_has_module("google.genai")
@@ -243,6 +290,7 @@ def coedit_preflight_check(client: str = "antigravity", force_refresh: bool = Fa
         "projects_count": projects_info.get("count", 0),
         "runtimes": inventory["runtimes"],
         "apps": inventory["apps"],
+        "os_permissions": os_permissions,
         "rea": rea_info,
         "browser": browser_caps,
         "genai": {
@@ -399,9 +447,32 @@ def check_task_requirements(capabilities: list[str]) -> dict[str, Any]:
             "install_hint": "Set GEMINI_API_KEY in CoEdit Studio Settings or `.coedit/secrets.env`.",
         },
         "browser_control": lambda: {
-            "label": "Adaptive Browser Control (OpenCode browse / Chrome DevTools / Playwright)",
+            "label": "Adaptive Browser Control (Chrome CDP / OpenCode browse / Playwright)",
             "ready": _browser_ready(),
-            "install_hint": "Enable `browse` MCP in OpenCode, `chrome-devtools` MCP in Antigravity, or install `playwright-cli`.",
+            "install_hint": "Enable `chrome-devtools` MCP, OpenCode `browse`, or Chrome CDP (`browser_session_action`).",
+        },
+        "roblox_studio": lambda: {
+            "label": "Roblox Studio (Built-in StudioMCP + R6/R15 Export)",
+            "ready": bool((apps.get("roblox_studio") or {}).get("installed")),
+            "builtin_mcp": (apps.get("roblox_studio") or {}).get("builtin_mcp"),
+            "community_mcp": (apps.get("roblox_studio") or {}).get("community_mcp"),
+            "install_hint": "Install Roblox Studio (`brew install --cask robloxstudio` on macOS) and enable Built-in Studio MCP in Assistant settings.",
+        },
+        "roblox_player": lambda: {
+            "label": "Roblox Player (Gameplay Capture)",
+            "ready": bool((apps.get("roblox_player") or {}).get("installed")),
+            "install_hint": "Install Roblox (`brew install --cask roblox` on macOS) for standalone gameplay recording.",
+        },
+        "stickman_studio": lambda: {
+            "label": "3D Stickman Story & Rig Engine (Stick Man + HTML/Three.js + Blender)",
+            "ready": bool((apps.get("stick_man") or {}).get("installed") or apps["ffmpeg_media"]["installed"]),
+            "native_app": bool((apps.get("stick_man") or {}).get("installed")),
+            "install_hint": "Uses Stick Man (`~/.coedit/tools/bin/stick-man --mcp`), Three.js/SVG Playwright frames, and Blender 3D staging.",
+        },
+        "explainer_video": lambda: {
+            "label": "YouTube 3D & Explainer Engine (Three.js/Canvas + FFmpeg)",
+            "ready": bool(runtimes.get("node")) and (get_coedit_root() / ".agents" / "skills" / "explainer-video" / "core" / "mcp" / "server.mjs").is_file(),
+            "install_hint": "Requires Node.js and the bundled `.agents/skills/explainer-video` runtime.",
         },
     }
 
@@ -537,15 +608,25 @@ def probe_app_surface(app_name_or_path: str) -> dict[str, Any]:
     p = Path(os.path.expandvars(os.path.expanduser(raw)))
     resolved: Path | None = p if p.exists() else None
     if resolved is None:
-        hit = find_executable([raw, f"{raw}.exe"], [
+        compact = raw.replace(" ", "")
+        hit = find_executable([raw, compact, f"{raw}.exe", f"{compact}.exe"], [
             f"/Applications/{raw}.app",
             f"/Applications/{raw.title()}.app",
+            f"/Applications/{compact}.app",
             f"/Applications/*{raw}*.app",
+            f"/Applications/*{compact}*.app",
             f"~/Applications/*{raw}*.app",
+            f"~/Applications/*{compact}*.app",
+            f"~/.coedit/tools/apps/{raw}.app",
+            f"~/.coedit/tools/apps/*{raw}*.app",
+            f"~/.coedit/tools/apps/*{compact}*.app",
+            f"~/.coedit/tools/bin/{raw}",
+            f"~/.coedit/tools/bin/{compact}",
             rf"%ProgramFiles%\{raw}\{raw}.exe",
             rf"%ProgramFiles%\{raw}*\*.exe",
             rf"%LOCALAPPDATA%\{raw}\{raw}.exe",
             rf"%LOCALAPPDATA%\Programs\{raw}\*.exe",
+            rf"%LOCALAPPDATA%\Roblox\Versions\*\{compact}Beta.exe",
         ])
         if hit:
             resolved = Path(hit)
@@ -628,7 +709,29 @@ def probe_app_surface(app_name_or_path: str) -> dict[str, Any]:
             except Exception:
                 pass
 
-    # 5. Accessibility / UIA / AT-SPI fallback & REA inspection hints
+    # 5. Built-in MCP server discovery & Accessibility/UIA fallback
+    builtin_mcp_bin = next(
+        (
+            c
+            for c in (
+                resolved / "Contents" / "MacOS" / "StudioMCP",
+                resolved.parent / "StudioMCP.exe",
+            )
+            if c.is_file()
+        ),
+        None,
+    )
+    stickman_cli_bin = resolved / "Contents" / "MacOS" / "stick-man"
+    if builtin_mcp_bin:
+        surfaces.append("builtin_mcp_server")
+        details["builtin_mcp_command"] = str(builtin_mcp_bin)
+    elif stickman_cli_bin.is_file():
+        surfaces.append("builtin_mcp_server")
+        details["builtin_mcp_command"] = f"{stickman_cli_bin} --mcp"
+    elif "cli_help_flags" in surfaces and "--mcp" in str(details.get("cli_help_preview", "")):
+        surfaces.append("builtin_mcp_server")
+        details["builtin_mcp_command"] = f"{resolved} --mcp"
+
     surfaces.append("windows_uia_automation" if is_windows() else ("macos_ax_rea_ui" if is_macos() else "linux_atspi"))
     rea_commands = [f'rea inspect-artifact "{resolved}" --json']
     if data_dirs:
@@ -636,19 +739,67 @@ def probe_app_surface(app_name_or_path: str) -> dict[str, Any]:
     details["rea_commands"] = rea_commands
 
     recommended_tier = (
-        "Tier 1 (CLI / Local Bridge)" if "cli_help_flags" in surfaces
-        else ("Tier 2 (Electron/Config/Scheme + UI Sync)" if ("electron_asar" in surfaces or "url_scheme_ipc" in surfaces or "local_app_data_dir" in surfaces)
-              else "Tier 3 (Consented UI Automation + Vision QA)")
+        "Tier 1 (CLI / Built-in MCP Bridge)"
+        if ("cli_help_flags" in surfaces or "builtin_mcp_server" in surfaces)
+        else (
+            "Tier 2 (Electron/Config/Scheme + UI Sync)"
+            if ("electron_asar" in surfaces or "url_scheme_ipc" in surfaces or "local_app_data_dir" in surfaces)
+            else "Tier 3 (Consented UI Automation + Vision QA)"
+        )
     )
-    return {
+    slug = sanitize_server_slug(raw)
+    is_chrome_family = any(k in slug for k in ("chrome", "chromium", "brave", "edge", "arc", "browser"))
+    fast_load_strategy = (
+        "cli_direct" if "cli_help_flags" in surfaces
+        else ("cdp_set_file_input" if is_chrome_family
+              else ("url_scheme_or_open" if "url_scheme_ipc" in surfaces
+                    else "os_open_file"))
+    )
+    official_mcp_hints = {
+        "blender": "CoEdit bundled coedit-blender (live addon + headless bpy)",
+        "capcut": "CoEdit bundled coedit-capcut (draft JSON + fast UI macro)",
+        "davinci_resolve": "CoEdit bundled coedit-resolve (DaVinci Python API)",
+        "google_chrome": "Antigravity chrome-devtools MCP + CoEdit browser_session_action (CDP setFileInputFiles)",
+        "chrome": "Antigravity chrome-devtools MCP + CoEdit browser_session_action (CDP setFileInputFiles)",
+        "robloxstudio": "CoEdit coedit-roblox-content + REA cached surface + official Roblox Studio MCP when enabled",
+        "figma": "chrome-devtools MCP (Figma Web) + REA cached Desktop surface",
+    }
+    norm_lookup = slug.replace("-", "_")
+    official_hint = official_mcp_hints.get(norm_lookup) or (
+        "Antigravity chrome-devtools / OpenCode browse + browser_session_action" if is_chrome_family else None
+    )
+
+    result: dict[str, Any] = {
         "ok": True,
         "app": raw,
+        "slug": slug,
         "surfaces": surfaces,
         "recommended_tier": recommended_tier,
+        "fast_load_strategy": fast_load_strategy,
+        **({"official_mcp_hint": official_hint} if official_hint else {}),
         "rea_available": bool(rea_bin),
         "details": details,
+        "probed_at_ms": int(time.time() * 1000),
         "next_step": "Gather REA evidence for any schemas/CLI flags/UI labels, then call scaffold_and_register_mcp.",
     }
+
+    # Cache verified surface map under .coedit/app_surfaces/<slug>.json for reuse across turns/custom MCPs.
+    try:
+        root = get_coedit_root()
+        coedit_dir = root / ".coedit"
+        surf_dir = coedit_dir / "app_surfaces"
+        if not coedit_dir.is_symlink() and not surf_dir.is_symlink():
+            surf_dir.mkdir(parents=True, exist_ok=True)
+            surf_file = (surf_dir / f"{slug}.json").resolve()
+            if surf_file.parent == surf_dir.resolve() and not surf_file.is_symlink():
+                tmp_file = surf_dir / f".{slug}.{os.getpid()}.tmp"
+                tmp_file.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+                tmp_file.replace(surf_file)
+                result["surface_cache_path"] = str(surf_file)
+    except Exception:
+        pass
+
+    return result
 
 
 @mcp.tool()
@@ -853,13 +1004,16 @@ def scaffold_and_register_mcp(
         test_cmd = [node_bin, "--test", str(test_path)]
         entry_arg = f"custom/{mod_name}/server.mjs"
 
+    bundle_mcp_dir = str(Path(__file__).resolve().parents[1])
     env = dict(os.environ)
     env["COEDIT_ROOT"] = str(root)
-    env["PYTHONPATH"] = os.pathsep.join([
+    py_paths = [
         str(root / "mcp-servers"),
         str(root / "mcp-servers" / "custom"),
+        bundle_mcp_dir,
         env.get("PYTHONPATH", ""),
-    ]).strip(os.pathsep)
+    ]
+    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(p for p in py_paths if p))
 
     try:
         test_res = subprocess.run(

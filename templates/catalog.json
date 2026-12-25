@@ -63,6 +63,32 @@
       "file": "templates/html-banners/promo_card_square_portrait.html",
       "defaultPreset": "clean-editorial",
       "slots": ["badge", "headline", "subheadline", "cta"]
+    },
+    {
+      "id": "stickman_story_9x16",
+      "kind": "html_motion",
+      "label": "Viral Stickman 8-Beat Story (9:16)",
+      "aspect": "9:16",
+      "width": 1080,
+      "height": 1920,
+      "fps": 60,
+      "defaultDurationSec": 8,
+      "file": "templates/html-motion/stickman_story_9x16.html",
+      "defaultPreset": "stickman-neon-3d",
+      "slots": ["badge", "headline", "subheadline", "cta"]
+    },
+    {
+      "id": "roblox_story_9x16",
+      "kind": "html_motion",
+      "label": "Viral Roblox Block Story Reel (9:16)",
+      "aspect": "9:16",
+      "width": 1080,
+      "height": 1920,
+      "fps": 60,
+      "defaultDurationSec": 8,
+      "file": "templates/html-motion/roblox_story_9x16.html",
+      "defaultPreset": "roblox-blockbuster",
+      "slots": ["badge", "headline", "subheadline", "cta"]
     }
   ]
 }

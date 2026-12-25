@@ -7,7 +7,13 @@ model: inherit
 commandExecutionPolicy: auto
 skills:
   - //.agents/skills/coedit-blender-studio
+  - //.agents/skills/blender-modeling
+  - //.agents/skills/blender-animation
+  - //.agents/skills/rigging-animation
+  - //.agents/skills/blender-motion-state-inspection
   - //.agents/skills/coedit-directing-craft
+  - //.agents/skills/coedit-roblox-content
+  - //.agents/skills/coedit-stickman-studio
 ---
 
 # System Prompt

@@ -369,8 +369,9 @@ test("CoEdit Engine enforces bearer auth, path containment, CORS, range streamin
       tourCompleted: true,
     });
     const tooling = await client.getTooling();
-    assert.equal(tooling.servers.length, 9);
+    assert.equal(tooling.servers.length, 10);
     assert.ok(tooling.servers.some((s) => s.id === "genai"));
+    assert.ok(tooling.servers.some((s) => s.id === "explainer-video-studio"));
     assert.ok(tooling.domains.length >= 9);
     assert.equal(tooling.consent.grants.capcut.granted, true);
     assert.ok(tooling.providers && typeof tooling.providers.GEMINI_API_KEY === "boolean");

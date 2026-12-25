@@ -213,6 +213,7 @@ const env = {
   COEDIT_ROOT: workspaceRoot,
   PYTHONPATH: [
     path.join(workspaceRoot, "mcp-servers"),
+    path.join(workspaceRoot, "mcp-servers", "custom"),
     mcpRoot,
     path.join(mcpRoot, "custom"),
     process.env.PYTHONPATH || "",

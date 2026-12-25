@@ -10,6 +10,7 @@ When the user wants CoEdit to control an app without a built-in bridge:
 ## 1. Discover App & Legal Automation Surfaces
 
 1. Call `discover_installed_apps`, then `probe_app_surface(app_name_or_path)`.
+   - `probe_app_surface` automatically caches each discovered surface profile under `.coedit/app_surfaces/<slug>.json` (`recommended_tier`, `fast_load_strategy`, URL schemes, ASAR/CLI paths, official MCP recommendations) so later sessions load files immediately without re-scanning.
    - Never crack, patch signed binaries, strip signatures, or bypass licenses/DRM.
 2. Deepen inspection read-only with REA (via connected MCP tools or CLI):
    - Electron / JS package (`electron_asar`): `rea analyze-javascript-application "<asar>" --detail summary --json`

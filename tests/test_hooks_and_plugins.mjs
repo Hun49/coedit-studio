@@ -192,6 +192,51 @@ test("safety_guard gates CapCut drafts, Adobe umbrella, Blender live, MCP factor
       }).decision,
       "ask"
     );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_open_file_in_app", args: { app_name: "CapCut", file_path: "clip.mp4" } },
+      }).decision,
+      "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_run_ui_macro", args: { app_name: "CapCut", steps: [{ op: "focus" }] } },
+      }).decision,
+      "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_browser_session_action", args: { action: "upload_file", file_path: "clip.mp4" } },
+      }).decision,
+      "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_browser_session_action", args: { action: "status" } },
+      }).decision,
+      "allow"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_check_os_permissions", args: {} },
+      }).decision,
+      "allow"
+    );
 
     // 2. Headless Blender allows without consent; live Blender asks
     assert.equal(
@@ -254,6 +299,24 @@ test("safety_guard gates CapCut drafts, Adobe umbrella, Blender live, MCP factor
         },
       }).decision,
       "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_open_file_in_app", args: { app_name: "OBS Studio", file_path: "clip.mp4" } },
+      }).decision,
+      "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_open_file_in_app", args: { app_name: "CapCut", file_path: "clip.mp4" } },
+      }).decision,
+      "allow"
     );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -466,6 +529,51 @@ test("safety_guard and qa_stop_hook fail closed on malformed/empty input and enf
         toolCall: { name: "mcp_coedit_capcut_sync_with_capcut_ui", args: { action: "focus_and_capture" } },
       }).decision,
       "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_open_file_in_app", args: { app_name: "CapCut", file_path: "clip.mp4" } },
+      }).decision,
+      "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_run_ui_macro", args: { app_name: "CapCut", steps: [{ op: "focus" }] } },
+      }).decision,
+      "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_browser_session_action", args: { action: "upload_file", file_path: "clip.mp4" } },
+      }).decision,
+      "ask"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_browser_session_action", args: { action: "status" } },
+      }).decision,
+      "allow"
+    );
+    assert.equal(
+      runHook("scripts/hooks/safety_guard.mjs", {
+        hookEventName: "PreToolUse",
+        cwd: tmp,
+        workspacePaths: [tmp],
+        toolCall: { name: "mcp_coedit_pc_check_os_permissions", args: {} },
+      }).decision,
+      "allow"
     );
 
     // Pipe-to-shell remote installs must deny; unconsented package-manager installs ask; capability requests allow

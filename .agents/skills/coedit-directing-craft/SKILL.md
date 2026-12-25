@@ -7,11 +7,12 @@ description: World-standard film, short-form 9:16, 3D cinematography, image desi
 
 Use these professional directing standards to translate an approved Creative Brief into exact shot lists, pacing curves, mixes, and visual polish. Read only the reference guide needed for the current deliverable:
 
-- **Short-Form `9:16` Pacing, Hooks & Rhythm**: [references/shortform-9x16-and-pacing.md](references/shortform-9x16-and-pacing.md)
+- **Short-Form `9:16` Pacing, Hooks, 8-Beat Viral Formula & Rhythm**: [references/shortform-9x16-and-pacing.md](references/shortform-9x16-and-pacing.md)
 - **Cinematography, Camera & 3D Lighting**: [references/cinematography-and-3d-lighting.md](references/cinematography-and-3d-lighting.md)
 - **Sound Design, Ducking & LUFS Loudness**: [references/sound-design-and-lufs.md](references/sound-design-and-lufs.md)
 - **Color Looks, Contrast & Skin-Tone Safety**: [references/color-and-look-dev.md](references/color-and-look-dev.md)
 - **Thumbnails, Posters & Static Image Design**: [references/image-and-thumbnail-design.md](references/image-and-thumbnail-design.md)
+- **Specialist Craft Partners**: Pair with `video-directing`, `video-scriptwriting`, `voiceover`, `narrative-design`, `directing-stickman-videos`, and `explainer-video`.
 
 ## Universal Directing Checkpoints
 
